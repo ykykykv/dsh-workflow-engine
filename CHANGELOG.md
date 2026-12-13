@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.23 — 2026-12-13 (unreleased)
+
+### Added
+
+- **Default member-session policy**: flows now default to `visibility: 'hidden'` (member
+  sessions carry `origin: 'subagent'` and never appear in the Web sidebar, including
+  "Ungrouped") and `transcript: 'run'` (a JSONL copy in `runs/<runId>/agents/<agentId>.jsonl`,
+  listed in the result's `transcripts`). Both are overridable per flow (`defaults.visibility`,
+  `defaults.transcript`) and per agent.
+- `src/engine/policy.ts`: pure precedence resolver (agent → flow → plugin default), unit-tested.
+
+### Changed
+
+- `engines.dsh`: added `^0.3.0-rc.1`. Verified against dsh 0.3.0-rc.1: `typecheck:dsh` 0 errors,
+  12/12 probe flows (plus the new default-policy probe) on both 0.2.1-rc.2 and 0.3.0-rc.1.
+  The web profile's exact-version exemption for 0.0.22 can be revoked.
+- Session records are still persisted on disk (DSH has no per-session "don't persist" or delete
+  API in 0.2.x/0.3.0); this release only hides them from the sidebar and keeps a run-scoped copy.
+  A `discard` retention mode is intentionally not implemented yet.
+
 ## 0.0.22 — 2026-11-20 (unreleased)
 
 ### Added

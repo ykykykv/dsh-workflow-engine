@@ -64,6 +64,8 @@ describe('validate', () => {
     expect(bad.errors.join('; ')).toContain("transcript must be 'none' or 'run'")
     const spec = validateFlowSpec({ ...base, defaults: { visibility: 'nope' as unknown as 'listed' } }, agents, {}, readers)
     expect(spec.errors.join('; ')).toContain('defaults.visibility')
+    const transcript = validateFlowSpec({ ...base, defaults: { transcript: 'all' as unknown as 'run' } }, agents, {}, readers)
+    expect(transcript.errors.join('; ')).toContain('defaults.transcript')
   })
   it('requires exactly one of persona / personaRef', () => {
     const both = {

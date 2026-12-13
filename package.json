@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-workflow-engine",
-  "version": "0.0.22",
+  "version": "0.0.23",
   "description": "Declarative multi-agent workflow engine: flow spec + agent config, checkpoint/pause-resume, per-agent memory, materialization",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
   "license": "MIT",
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "^0.2.0 || ^0.2.1-rc.2"
+    "dsh": "^0.2.0 || ^0.2.1-rc.2 || ^0.3.0-rc.1"
   },
   "packageManager": "npm@11.16.0",
   "scripts": {

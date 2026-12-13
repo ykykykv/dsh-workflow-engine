@@ -187,6 +187,9 @@ export function validateFlowSpec(
   if (spec.defaults?.visibility !== undefined && spec.defaults.visibility !== 'listed' && spec.defaults.visibility !== 'hidden') {
     errors.push("spec.defaults.visibility must be 'listed' or 'hidden'")
   }
+  if (spec.defaults?.transcript !== undefined && spec.defaults.transcript !== 'none' && spec.defaults.transcript !== 'run') {
+    errors.push("spec.defaults.transcript must be 'none' or 'run'")
+  }
 
   // entry exists
   if (typeof spec.entry === 'string' && spec.nodes[spec.entry] === undefined) {

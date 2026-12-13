@@ -19,6 +19,7 @@ import type { SessionId, Session } from '@deepseek-ai/dsh-session'
 import type { AgentConfig, SandboxMode } from '../types.ts'
 import { importFresh } from './import-fresh.ts'
 import { buildSessionMeta } from './session-meta.ts'
+import { resolveAgentPolicy, type AgentPolicyDefaults } from './policy.ts'
 import { attachStructuredOutput, type StructuredAttachment } from './structured.ts'
 import { mountPreset, type AgentPresetsLike } from './preset-mount.ts'
 import { SessionRegistry } from './session-registry.ts'
@@ -68,10 +69,8 @@ interface LiveAgent {
 }
 
 /** Run-scoped knobs that are not part of any single agent's config. */
-export interface AgentRunnerOptions {
-  /** Flow-level `defaults.visibility`; an agent's own `visibility` wins. */
-  defaultVisibility?: 'listed' | 'hidden'
-  /** Called before a session is disposed when its agent asked for `transcript: 'run'`. */
+export interface AgentRunnerOptions extends AgentPolicyDefaults {
+  /** Called before a session is disposed when the effective transcript mode is `run`. */
   onTranscript?: (agentId: string, config: AgentConfig, session: Session) => Promise<void>
 }
 
@@ -126,9 +125,10 @@ export class AgentRunner {
     this.live.clear()
   }
 
-  /** Export a transcript copy when the agent opted into `transcript: 'run'`. */
+  /** Export a transcript copy when the effective transcript mode is `run`. */
   private async maybeExport(agentId: string, config: AgentConfig, session: Session): Promise<void> {
-    if (config.transcript !== 'run' || this.options.onTranscript === undefined) return
+    const policy = resolveAgentPolicy(config, this.options)
+    if (policy.transcript !== 'run' || this.options.onTranscript === undefined) return
     try {
       await this.options.onTranscript(agentId, config, session)
     } catch (error) {
@@ -275,7 +275,7 @@ export class AgentRunner {
     // session knows how it was composed. `visibility: 'hidden'` adds DSH's only
     // subagent marker, which keeps the session out of every sidebar bucket
     // (the Web client hides `origin === 'subagent'`) without deleting it.
-    const hidden = (call.config.visibility ?? this.options.defaultVisibility ?? 'listed') === 'hidden'
+    const hidden = resolveAgentPolicy(call.config, this.options).hidden
     const meta = buildSessionMeta({
       cwd: this.workspaceDir(call.agentId),
       presetId,

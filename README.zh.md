@@ -65,17 +65,20 @@ run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导
 
 ### 让成员会话不出现在侧边栏
 
-每个成员 agent 都跑在真实 DSH 会话上，因此对话会进会话存储（`~/.dsh/sessions/…`），默认还会出现在 Web 侧边栏的「未分组」里（成员跑在各自的隔离工作区）。两个 per-agent 开关控制这件事：
+每个成员 agent 都跑在真实 DSH 会话上，因此对话会进会话存储（`~/.dsh/sessions/…`）。两个开关控制后续行为，都有**无需改 flow 的默认值**：
 
-- `visibility?: 'listed' | 'hidden'`（或 flow 级 `defaults.visibility`）——`hidden` 用 DSH 唯一的子会话标记 `origin: 'subagent'`（附带 `parentSession` 血统与 `delegationDepth: 1`）创建会话；Web 客户端会把 `origin === 'subagent'` 从所有工作区分组中过滤掉，成员就不再出现在侧边栏。注意这只是**可见性**：DSH 仍会持久化会话与投影缓存，没有“这个会话不要落盘”的开关。
-- `transcript?: 'none' | 'run'`——`run` 会在会话销毁前把对话以 JSONL（首行 header + 每个事件）写到 `runs/<runId>/agents/<agentId>.jsonl`，并把路径放进运行结果的 `transcripts` 映射。这是与 run 绑定的持久审计副本。
+- `visibility?: 'listed' | 'hidden'`（flow 级 `defaults.visibility`，**插件默认 `hidden`**）——`hidden` 用 DSH 唯一的子会话标记 `origin: 'subagent'`（附带 `parentSession` 血统与 `delegationDepth: 1`）创建会话；Web 客户端会把 `origin === 'subagent'` 从所有工作区分组中过滤掉，成员不会再出现在「未分组」。注意这只是**可见性**：DSH 仍会持久化会话与投影缓存，没有“这个会话不要落盘”的开关。
+- `transcript?: 'none' | 'run'`（flow 级 `defaults.transcript`，**插件默认 `run`**）——`run` 会在会话销毁前把对话以 JSONL（首行 header + 每个事件）写到 `runs/<runId>/agents/<agentId>.jsonl`，并把路径放进运行结果的 `transcripts` 映射。这是与 run 绑定的持久审计副本（位于会话工作区内，通常就是跑 flow 的仓库目录）。
 
 ```js
-// agents.js
+// flow.spec.js —— 需要 listed 且不要副本的 flow 显式关闭
+defaults: { visibility: 'listed', transcript: 'none' }
+
+// agents.js —— 或按 agent 覆盖
 worker: { id: 'worker', persona: '…', visibility: 'hidden', transcript: 'run', … }
 ```
 
-隐藏会话无法从 Web UI 打开（不在父会话的 subagent catalog 里）；续跑不受影响（`resumeRunId` 走 agent registry 恢复，不走 session API）。
+隐藏会话无法从 Web UI 打开（不在父会话的 subagent catalog 里）；续跑不受影响（`resumeRunId` 走 agent registry 恢复，不走 session API）。会话记录不会被删除（DSH 0.2.x/0.3.0 没有删除 API），详见 CHANGELOG。
 
 ### code 节点（确定性步骤）
 

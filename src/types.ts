@@ -157,8 +157,10 @@ export interface FlowSpec {
   defaults?: {
     timeoutMs?: number
     runTimeoutMs?: number
-    /** Sidebar visibility for member sessions; agents may override. */
+    /** Sidebar visibility for member sessions; agents may override. Default `hidden`. */
     visibility?: 'listed' | 'hidden'
+    /** Transcript copies into the run directory; agents may override. Default `run`. */
+    transcript?: 'none' | 'run'
   }
   onError?: OnErrorPolicy
   /** Path templates (rendered with {state, flowId, runId}) of output files the
@@ -183,13 +185,13 @@ export interface AgentConfig {
    * Sidebar visibility of this agent's session. `hidden` marks the session with
    * DSH's `origin: 'subagent'`, which keeps it out of every workspace bucket
    * (including "Ungrouped"); the transcript is still persisted on disk.
-   * Default: the flow's `defaults.visibility`, else `listed`.
+   * Default: the flow's `defaults.visibility`, else the plugin default `hidden`.
    */
   visibility?: 'listed' | 'hidden'
   /**
    * Also write the session transcript to `runs/<runId>/agents/<agentId>.jsonl`
    * (a durable per-run copy; the session store keeps its own record either way).
-   * Default `none`.
+   * Default: the flow's `defaults.transcript`, else the plugin default `run`.
    */
   transcript?: 'none' | 'run'
   /** Absolute paths to ESM plugin-module files (e.g. `D:\\tools\\my-tool.js`) that

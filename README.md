@@ -112,25 +112,32 @@ The loader resolves `personaRef` and every referenced code module, hashes each f
 ### Keeping member sessions out of the sidebar
 
 Every member agent runs on a real DSH session, so its transcript lands in the session store
-(`~/.dsh/sessions/…`) and, unless marked otherwise, shows up in the Web sidebar's "Ungrouped"
-bucket (members run in isolated run workspaces). Two per-agent knobs control this:
+(`~/.dsh/sessions/…`). Two knobs control what happens to it; both have defaults that apply
+without any flow changes:
 
-- `visibility?: 'listed' | 'hidden'` (or flow-level `defaults.visibility`) — `hidden` creates the
-  session with DSH's only subagent marker, `origin: 'subagent'` (plus `parentSession` lineage and
-  `delegationDepth: 1`). The Web client filters `origin === 'subagent'` out of every workspace
-  bucket, so the member disappears from the sidebar. **Visibility only**: DSH keeps persisting
-  the session and its projection-cache row — there is no per-session "don't persist" switch.
-- `transcript?: 'none' | 'run'` — `run` writes a JSONL copy (header line + every event) to
+- `visibility?: 'listed' | 'hidden'` (flow-level `defaults.visibility`; **plugin default
+  `hidden`**) — `hidden` creates the session with DSH's only subagent marker, `origin:
+  'subagent'` (plus `parentSession` lineage and `delegationDepth: 1`). The Web client filters
+  `origin === 'subagent'` out of every workspace bucket, so members never show up under
+  "Ungrouped". **Visibility only**: DSH keeps persisting the session and its projection-cache
+  row — there is no per-session "don't persist" switch.
+- `transcript?: 'none' | 'run'` (flow-level `defaults.transcript`; **plugin default `run`**) —
+  `run` writes a JSONL copy (header line + every event) to
   `runs/<runId>/agents/<agentId>.jsonl` before the session is disposed, and lists the paths in
-  the run result's `transcripts` map. This is the durable, run-scoped audit copy.
+  the run result's `transcripts` map. This is the durable, run-scoped audit copy (inside the
+  session workspace, i.e. usually the repo running the flow).
 
 ```js
-// agents.js
+// flow.spec.js — opt out for a flow that wants listed sessions and no copies
+defaults: { visibility: 'listed', transcript: 'none' }
+
+// agents.js — or per agent
 worker: { id: 'worker', persona: '…', visibility: 'hidden', transcript: 'run', … }
 ```
 
 Hidden sessions cannot be opened from the Web UI (they are not in the parent's subagent catalog);
 resume is unaffected (`resumeRunId` restores them through the agent registry, not the session API).
+Session records are not deleted (DSH 0.2.x/0.3.0 expose no delete API); see the CHANGELOG note.
 
 ### Deterministic `code` nodes
 

@@ -370,6 +370,7 @@ async function executeRun(
     const transcripts: Record<string, string> = {}
     const runner = new AgentRunner(ctx, flowId, runId, workspaceRoot, control.parent, seedSessions, {
       defaultVisibility: loaded.spec.defaults?.visibility,
+      defaultTranscript: loaded.spec.defaults?.transcript,
       onTranscript: async (agentId, _config, session) => {
         const file = await writeTranscript(join(workspaceRoot, flowId, 'runs', runId, 'agents'), agentId, session)
         transcripts[agentId] = file

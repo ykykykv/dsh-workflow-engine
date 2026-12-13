@@ -3,6 +3,7 @@ lib/
 *.tgz
 .scratch/
 .dsh-typecheck/
+.npm-cache/
 
 # Materialized reference snapshots + run artifacts produced by running the
 # shipped examples (flowId names the directory under the session workspace).
@@ -24,3 +25,4 @@ lib/
 /compat-resume6/
 /compat-code/
 /compat-hidden/
+/compat-defaults/
