@@ -70,11 +70,12 @@ interface RunCtx {
   state: Record<string, unknown>
   hooks: OrchestratorHooks
   stack: Frame[]
+  /** Frames of enclosing runs (used for env context inside parallel branches). */
+  contextFrames: Frame[]
   lastNodeId: string | null
   startTs: number
-  item?: unknown
-  loopIndex?: number
-  extra: Record<string, unknown>
+  /** True for a parallel branch: shares state but never persists a checkpoint. */
+  nested?: boolean
   envExtra: Record<string, unknown>
 }
 
@@ -92,6 +93,26 @@ function coerceScalar(rendered: string): unknown {
   return rendered
 }
 
+/** Current map/loop position derived from the active frames (never stored in
+ * the checkpoint): restored runs and nested loops/maps see exactly the same
+ * `item` / `loopIndex` / `as` variables as the original run. */
+function frameContext(frames: readonly Frame[]): { item?: unknown; loopIndex?: number; extra: Record<string, unknown> } {
+  let item: unknown
+  let loopIndex: number | undefined
+  const extra: Record<string, unknown> = {}
+  for (const frame of frames) {
+    if (frame.type === 'loop') {
+      loopIndex = frame.iter
+    } else if (frame.type === 'map' && frame.index > 0) {
+      const value = frame.items[frame.index - 1]
+      item = value
+      loopIndex = frame.index - 1
+      extra[frame.as] = value
+    }
+  }
+  return { item, loopIndex, extra }
+}
+
 export async function runOrchestrator(
   spec: FlowSpec,
   agents: Record<string, AgentConfig>,
@@ -101,76 +122,80 @@ export async function runOrchestrator(
   restore?: { lastNodeId: string | null; stack: Frame[] },
   envExtra: Record<string, unknown> = {},
 ): Promise<OrchestratorResult> {
-  const ctx: RunCtx = {
+  const root: RunCtx = {
     spec,
     agents,
     state: { ...initialState },
     hooks,
     stack: restore ? restore.stack.map(f => ({ ...f })) : [{ type: 'seq', refs: [entry], index: 0, checkpoint: false }],
+    contextFrames: [],
     lastNodeId: restore?.lastNodeId ?? null,
     startTs: hooks.now(),
-    extra: {},
     envExtra,
   }
 
-  const env = (): { state: Record<string, unknown>; item?: unknown; loopIndex?: number; [k: string]: unknown } => ({
-    state: ctx.state,
-    item: ctx.item,
-    loopIndex: ctx.loopIndex,
-    ...ctx.extra,
-    ...ctx.envExtra,
-  })
+  const env = (run: RunCtx): EvalEnv => {
+    const { item, loopIndex, extra } = frameContext([...run.contextFrames, ...run.stack])
+    return { state: run.state, item, loopIndex, ...extra, ...run.envExtra }
+  }
 
-  const checkpoint = async (): Promise<StepSignal | null> => {
-    await ctx.hooks.checkpoint({ lastNodeId: ctx.lastNodeId, stack: ctx.stack, state: ctx.state })
-    if (ctx.hooks.isCancelled()) return { kind: 'cancelled' }
-    const t = ctx.hooks.runTimeoutMs()
-    if (t > 0 && ctx.hooks.now() - ctx.startTs > t) return { kind: 'paused' }
+  const checkpoint = async (run: RunCtx): Promise<StepSignal | null> => {
+    // Parallel branches never write a checkpoint: the last durable checkpoint is
+    // the one before the parallel node, so a paused parallel node is re-run on
+    // resume instead of resuming a half-recorded branch stack.
+    if (run.nested !== true) {
+      await run.hooks.checkpoint({ lastNodeId: run.lastNodeId, stack: run.stack, state: run.state })
+    }
+    if (run.hooks.isCancelled()) return { kind: 'cancelled' }
+    const t = run.hooks.runTimeoutMs()
+    if (t > 0 && run.hooks.now() - run.startTs > t) return { kind: 'paused' }
     return null
   }
 
-  const renderPayload = (payload: Record<string, string>): Record<string, unknown> => {
+  const renderPayload = (run: RunCtx, payload: Record<string, string>): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(payload)) out[k] = renderTemplate(v, env(), ctx.hooks.readers)
+    for (const [k, v] of Object.entries(payload)) out[k] = renderTemplate(v, env(run), run.hooks.readers)
     return out
   }
 
-  const runAgentWithRetry = async (node: AgentNode | DecisionNode): Promise<AgentRunOutcome> => {
-    const taskText = renderTemplate(node.task, env(), ctx.hooks.readers)
+  const runAgentWithRetry = async (run: RunCtx, node: AgentNode | DecisionNode): Promise<AgentRunOutcome> => {
+    const taskText = renderTemplate(node.task, env(run), run.hooks.readers)
     // onError.retry.max overrides the fixed default retries (agent 1 / decision node.retry ?? 3).
     const onErrorRetry = node.onError?.kind === 'retry' ? node.onError.max : undefined
     const defRetry = onErrorRetry ?? (node.kind === 'decision' ? (node.retry ?? 3) : 1)
     let last: AgentRunOutcome = { ok: false, error: 'unknown' }
     for (let attempt = 0; attempt <= defRetry; attempt++) {
-      const outcome = await ctx.hooks.runAgent(node, taskText)
+      const outcome = await run.hooks.runAgent(node, taskText)
       last = outcome
       if (outcome.ok) return outcome
-      if (ctx.hooks.isRunPaused?.()) break // run budget fired: stop retrying, pause wins
+      if (run.hooks.isRunPaused?.()) break // run budget fired: stop retrying, pause wins
     }
     return last
   }
 
   /** Apply node/spec onError after an agent, decision, or code call failed. */
   const handleFailure = (
+    run: RunCtx,
     node: { store?: string; onError?: OnErrorPolicy },
     nodeId: string,
     outcome: { store?: string; error?: string },
     what: string,
   ): StepSignal => {
-    const p = node.onError ?? ctx.spec.onError
+    const p = node.onError ?? run.spec.onError
     if (p !== undefined && p.kind === 'continue') {
-      ctx.state[outcome.store ?? p.store ?? node.store ?? nodeId] = { error: outcome.error ?? `${what} failed` }
+      run.state[outcome.store ?? p.store ?? node.store ?? nodeId] = { error: outcome.error ?? `${what} failed` }
       return { kind: 'ok' }
     }
     if (p !== undefined && p.kind === 'goto') {
-      ctx.stack.length = 0
-      ctx.stack.push({ type: 'seq', refs: [p.node], index: 0, checkpoint: false })
+      // A goto inside a parallel branch stays inside that branch.
+      run.stack.length = 0
+      run.stack.push({ type: 'seq', refs: [p.node], index: 0, checkpoint: false })
       return { kind: 'ok' }
     }
     return { kind: 'error', node: nodeId, message: outcome.error ?? `node ${nodeId} failed` }
   }
 
-  const execPrimitive = async (node: FlowNode, nodeId: string): Promise<StepSignal> => {
+  const execPrimitive = async (run: RunCtx, node: FlowNode, nodeId: string): Promise<StepSignal> => {
     switch (node.kind) {
       case 'break':
         return { kind: 'break' }
@@ -178,43 +203,43 @@ export async function runOrchestrator(
         return { kind: 'failed', message: node.message }
       case 'set': {
         for (const [key, tpl] of Object.entries(node.assign)) {
-          ctx.state[key] = coerceScalar(renderTemplate(tpl, env(), ctx.hooks.readers))
+          run.state[key] = coerceScalar(renderTemplate(tpl, env(run), run.hooks.readers))
         }
-        ctx.lastNodeId = nodeId
+        run.lastNodeId = nodeId
         return { kind: 'ok' }
       }
       case 'push': {
         const entry: Record<string, unknown> = {}
         for (const [field, tpl] of Object.entries(node.value)) {
-          entry[field] = renderTemplate(tpl, env(), ctx.hooks.readers)
+          entry[field] = renderTemplate(tpl, env(run), run.hooks.readers)
         }
-        const existing = ctx.state[node.into]
-        ctx.state[node.into] = Array.isArray(existing) ? [...existing, entry] : [entry]
-        ctx.lastNodeId = nodeId
+        const existing = run.state[node.into]
+        run.state[node.into] = Array.isArray(existing) ? [...existing, entry] : [entry]
+        run.lastNodeId = nodeId
         return { kind: 'ok' }
       }
       case 'emit':
-        ctx.hooks.emit(node.event, node.payload ? renderPayload(node.payload) : undefined)
-        ctx.lastNodeId = nodeId
+        run.hooks.emit(node.event, node.payload ? renderPayload(run, node.payload) : undefined)
+        run.lastNodeId = nodeId
         return { kind: 'ok' }
       case 'agent': {
-        const outcome = await runAgentWithRetry(node)
-        ctx.lastNodeId = nodeId
+        const outcome = await runAgentWithRetry(run, node)
+        run.lastNodeId = nodeId
         if (outcome.ok) {
-          if (outcome.store !== undefined) ctx.state[outcome.store] = outcome.value
+          if (outcome.store !== undefined) run.state[outcome.store] = outcome.value
           return { kind: 'ok' }
         }
-        if (ctx.hooks.isRunPaused?.()) return { kind: 'paused' }
-        return handleFailure(node, nodeId, outcome, 'agent')
+        if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
+        return handleFailure(run, node, nodeId, outcome, 'agent')
       }
       case 'decision': {
-        const outcome = await runAgentWithRetry(node)
-        ctx.lastNodeId = nodeId
+        const outcome = await runAgentWithRetry(run, node)
+        run.lastNodeId = nodeId
         if (!outcome.ok) {
-          if (ctx.hooks.isRunPaused?.()) return { kind: 'paused' }
-          return handleFailure(node, nodeId, outcome, 'agent')
+          if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
+          return handleFailure(run, node, nodeId, outcome, 'agent')
         }
-        if (outcome.store !== undefined) ctx.state[outcome.store] = outcome.value
+        if (outcome.store !== undefined) run.state[outcome.store] = outcome.value
         // Route by the selected output field's String value (decision routing).
         const value = outcome.value as Record<string, unknown> | undefined
         const route = node.routeField !== undefined ? value?.[node.routeField] : undefined
@@ -224,47 +249,47 @@ export async function runOrchestrator(
           return { kind: 'error', node: nodeId, message: `decision: no case matches "${key ?? 'undefined'}" and no default` }
         }
         const refs: (string | FlowNode)[] = Array.isArray(target) ? target : [target]
-        ctx.stack.push({ type: 'seq', refs, index: 0, checkpoint: false })
+        run.stack.push({ type: 'seq', refs, index: 0, checkpoint: false })
         return { kind: 'ok' }
       }
       case 'code': {
-        if (ctx.hooks.runCode === undefined) {
+        if (run.hooks.runCode === undefined) {
           return { kind: 'error', node: nodeId, message: 'code nodes are not supported by this runtime' }
         }
         // Retries stay engine-owned: a pure code node is cheap to re-run.
         const retryMax = node.onError?.kind === 'retry' ? (node.onError.max ?? 0) : 0
         let outcome: CodeRunOutcome = { ok: false, error: 'unknown' }
         for (let attempt = 0; attempt <= retryMax; attempt++) {
-          outcome = await ctx.hooks.runCode(node, env())
+          outcome = await run.hooks.runCode(node, env(run))
           if (outcome.ok) break
-          if (ctx.hooks.isRunPaused?.()) break
+          if (run.hooks.isRunPaused?.()) break
         }
-        ctx.lastNodeId = nodeId
+        run.lastNodeId = nodeId
         if (!outcome.ok) {
-          if (ctx.hooks.isRunPaused?.()) return { kind: 'paused' }
+          if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
           if (outcome.fatal === true) return { kind: 'failed', message: outcome.error ?? `node ${nodeId} failed` }
-          return handleFailure(node, nodeId, outcome, 'code')
+          return handleFailure(run, node, nodeId, outcome, 'code')
         }
         if (outcome.patch !== undefined) {
-          for (const [key, value] of Object.entries(outcome.patch)) ctx.state[key] = value
+          for (const [key, value] of Object.entries(outcome.patch)) run.state[key] = value
         }
         if (outcome.value !== undefined) {
           if (node.store === undefined) {
             return { kind: 'error', node: nodeId, message: 'code node returned a value but declares no store' }
           }
-          ctx.state[node.store] = outcome.value
+          run.state[node.store] = outcome.value
         }
         if (outcome.signal === 'break') return { kind: 'break' }
         return { kind: 'ok' }
       }
       case 'parallel': {
-        const signals = await Promise.all(node.branches.map(b => execBranchList(b)))
+        const signals = await Promise.all(node.branches.map(b => execBranchList(run, b)))
+        if (run.hooks.isCancelled() || signals.some(s => s.kind === 'cancelled')) return { kind: 'cancelled' }
+        if (run.hooks.isRunPaused?.() || signals.some(s => s.kind === 'paused')) return { kind: 'paused' }
         const err = signals.find(s => s.kind === 'error')
         if (err) return err
         if (signals.some(s => s.kind === 'break')) return { kind: 'break' }
-        if (signals.some(s => s.kind === 'paused')) return { kind: 'paused' }
-        if (signals.some(s => s.kind === 'cancelled')) return { kind: 'cancelled' }
-        ctx.lastNodeId = nodeId
+        run.lastNodeId = nodeId
         return { kind: 'ok' }
       }
       default:
@@ -272,102 +297,98 @@ export async function runOrchestrator(
     }
   }
 
-  // Run a parallel branch (a list of refs) with its own throwaway stack, but
-  // sharing state. Distinct store keys are validated up front (G2).
-  const execBranchList = async (refs: (string | FlowNode)[]): Promise<StepSignal> => {
-    const saved = ctx.stack
-    const branchCtx: RunCtx = { ...ctx, stack: [{ type: 'seq', refs, index: 0, checkpoint: false }] }
-    // Use the same drive logic but over a local stack.
-    const signal = await drive(ctx, branchCtx)
-    ctx.stack = saved
-    return signal
+  // A parallel branch gets its own execution stack but shares state, and it
+  // inherits the enclosing frames as context (map/loop variables).
+  const execBranchList = async (parent: RunCtx, refs: (string | FlowNode)[]): Promise<StepSignal> => {
+    const branch: RunCtx = {
+      ...parent,
+      stack: [{ type: 'seq', refs, index: 0, checkpoint: false }],
+      contextFrames: [...parent.contextFrames, ...parent.stack],
+      nested: true,
+    }
+    return await drive(branch)
   }
 
-  const drive = async (owner: RunCtx, ctx: RunCtx): Promise<StepSignal> => {
+  const drive = async (run: RunCtx): Promise<StepSignal> => {
     for (;;) {
-      if (ctx.stack.length === 0) return { kind: 'ok' }
-      const top = ctx.stack[ctx.stack.length - 1]!
+      if (run.stack.length === 0) return { kind: 'ok' }
+      const top = run.stack[run.stack.length - 1]!
       if (top.type === 'seq') {
         if (top.index >= top.refs.length) {
           const wasCheckpoint = top.checkpoint
-          ctx.stack.pop()
+          run.stack.pop()
           if (wasCheckpoint) {
-            const p = await checkpoint()
+            const p = await checkpoint(run)
             if (p) return p
           }
           continue
         }
         const ref = top.refs[top.index]!
         top.index++
-        const node = resolveNode(owner.spec, ref)
+        const node = resolveNode(run.spec, ref)
         if (!node) return { kind: 'error', node: String(ref), message: 'unknown node' }
         if (isCompound(node)) {
-          if (node.kind === 'sequence') ctx.stack.push({ type: 'seq', refs: node.nodes, index: 0, checkpoint: false })
+          if (node.kind === 'sequence') run.stack.push({ type: 'seq', refs: node.nodes, index: 0, checkpoint: false })
           else if (node.kind === 'branch') {
-            const raw = evalPredicate(node.if, env(), ctx.hooks.readers) ? node.then : (node.else ?? [])
+            const raw = evalPredicate(node.if, env(run), run.hooks.readers) ? node.then : (node.else ?? [])
             const chosen: (string | FlowNode)[] = Array.isArray(raw) ? raw : [raw]
-            ctx.stack.push({ type: 'seq', refs: chosen, index: 0, checkpoint: false })
+            run.stack.push({ type: 'seq', refs: chosen, index: 0, checkpoint: false })
           } else if (node.kind === 'loop') {
-            ctx.stack.push({ type: 'loop', body: node.body, iter: 0, maxIter: node.maxIter, until: node.until })
+            run.stack.push({ type: 'loop', body: node.body, iter: 0, maxIter: node.maxIter, until: node.until })
           } else if (node.kind === 'map') {
-            const items = getPath(ctx.state, node.items)
+            const items = getPath(run.state, node.items)
             if (!Array.isArray(items)) return { kind: 'error', node: node.items, message: 'map items is not an array' }
-            ctx.stack.push({ type: 'map', items, index: 0, as: node.as, forEach: node.forEach })
+            run.stack.push({ type: 'map', items, index: 0, as: node.as, forEach: node.forEach })
           }
           continue
         }
-        const sig = await execPrimitive(node, typeof ref === 'string' ? ref : 'inline')
+        const sig = await execPrimitive(run, node, typeof ref === 'string' ? ref : 'inline')
         if (sig.kind === 'break') {
           // Pop up to and including the nearest loop frame; stop the flow if none.
           let found = false
-          while (ctx.stack.length > 0) {
-            const f = ctx.stack.pop()!
+          while (run.stack.length > 0) {
+            const f = run.stack.pop()!
             if (f.type === 'loop') { found = true; break }
           }
           if (!found) return { kind: 'break' }
           continue
         }
         if (sig.kind !== 'ok') return sig
-        const p = await checkpoint()
+        const p = await checkpoint(run)
         if (p) return p
         continue
       }
       if (top.type === 'loop') {
-        if (top.until !== undefined && evalPredicate(top.until, env(), ctx.hooks.readers)) { ctx.stack.pop(); continue }
-        if (top.iter >= top.maxIter) { ctx.stack.pop(); continue }
+        if (top.until !== undefined && evalPredicate(top.until, env(run), run.hooks.readers)) { run.stack.pop(); continue }
+        if (top.iter >= top.maxIter) { run.stack.pop(); continue }
         top.iter++
-        ctx.loopIndex = top.iter
-        ctx.hooks.onPhase(`loop#${top.iter}`)
-        ctx.stack.push({ type: 'seq', refs: top.body, index: 0, checkpoint: true })
+        run.hooks.onPhase(`loop#${top.iter}`)
+        run.stack.push({ type: 'seq', refs: top.body, index: 0, checkpoint: true })
         continue
       }
       if (top.type === 'map') {
-        if (top.index >= top.items.length) { ctx.stack.pop(); continue }
-        const item = top.items[top.index]!
+        if (top.index >= top.items.length) { run.stack.pop(); continue }
         top.index++
-        ctx.item = item
-        ctx.loopIndex = top.index - 1
-        ctx.extra[top.as] = item
-        ctx.hooks.onPhase(`map#${top.index}`)
-        ctx.stack.push({ type: 'seq', refs: top.forEach, index: 0, checkpoint: true })
+        run.hooks.onPhase(`map#${top.index}`)
+        run.stack.push({ type: 'seq', refs: top.forEach, index: 0, checkpoint: true })
         continue
       }
-      return { kind: 'error', node: ctx.lastNodeId ?? '?', message: 'corrupt stack' }
+      return { kind: 'error', node: run.lastNodeId ?? '?', message: 'corrupt stack' }
     }
   }
 
-  const signal = await drive(ctx, ctx)
+  const signal = await drive(root)
   switch (signal.kind) {
     case 'ok':
     case 'break':
-      return { stopReason: 'completed', lastNodeId: ctx.lastNodeId, stack: ctx.stack, state: ctx.state }
+      return { stopReason: 'completed', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state }
     case 'paused':
-      return { stopReason: 'paused', lastNodeId: ctx.lastNodeId, stack: ctx.stack, state: ctx.state }
+      return { stopReason: 'paused', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state }
     case 'cancelled':
-      return { stopReason: 'cancelled', lastNodeId: ctx.lastNodeId, stack: ctx.stack, state: ctx.state }
+      return { stopReason: 'cancelled', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state }
     case 'failed':
-      return { stopReason: 'failed', lastNodeId: ctx.lastNodeId, stack: ctx.stack, state: ctx.state, error: { node: 'fail', message: signal.message } }
+      return { stopReason: 'failed', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state, error: { node: 'fail', message: signal.message } }
     case 'error':
-      return { stopReason: 'error', lastNodeId: ctx.lastNodeId, stack: ctx.stack, state: ctx.state, error: signal }
+      return { stopReason: 'error', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state, error: signal }
   }
 }

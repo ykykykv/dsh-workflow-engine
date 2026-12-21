@@ -368,12 +368,17 @@ async function executeRun(
     }
 
     const transcripts: Record<string, string> = {}
+    const transcriptCounts = new Map<string, number>()
     const runner = new AgentRunner(ctx, flowId, runId, workspaceRoot, control.parent, seedSessions, {
       defaultVisibility: loaded.spec.defaults?.visibility,
       defaultTranscript: loaded.spec.defaults?.transcript,
+      agents: loaded.agents,
       onTranscript: async (agentId, _config, session) => {
-        const file = await writeTranscript(join(workspaceRoot, flowId, 'runs', runId, 'agents'), agentId, session)
-        transcripts[agentId] = file
+        const n = (transcriptCounts.get(agentId) ?? 0) + 1
+        transcriptCounts.set(agentId, n)
+        const stem = n === 1 ? agentId : `${agentId}-${n}`
+        const file = await writeTranscript(join(workspaceRoot, flowId, 'runs', runId, 'agents'), stem, session)
+        transcripts[n === 1 ? agentId : `${agentId}#${n}`] = file
         const line = `[workflow:${flowId}] transcript ${agentId} → ${file}`
         control.onLog?.(line)
         console.log(line)
@@ -444,7 +449,7 @@ async function executeRun(
             console.log(line)
           },
           fail: (message: string): never => { throw new CodeFailError(message) },
-          signal: control.signal,
+          signal: AbortSignal.any([control.signal, runAbort.signal]),
         }
         try {
           const result = await executeCodeNode(node, api, {
@@ -478,10 +483,10 @@ async function executeRun(
     clearRunTimer()
     monitor?.runEnd(result.stopReason)
 
-    // Session disposition (G1): completed/failed dispose run sessions.
-    if (result.stopReason === 'completed' || result.stopReason === 'error' || result.stopReason === 'failed') {
-      await runner.disposeAll()
-    }
+    // Session disposition: dispose every run session on every outcome, so
+    // paused/cancelled runs also release live agents and export transcripts.
+    // Resume rebuilds session-mode agents from the persisted session.
+    await runner.disposeAll()
 
     // Collect declared outputs to a stable location (option C).
     const outputDir = parsed.outputDir !== undefined

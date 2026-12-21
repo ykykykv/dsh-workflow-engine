@@ -68,7 +68,9 @@ run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导
 每个成员 agent 都跑在真实 DSH 会话上，因此对话会进会话存储（`~/.dsh/sessions/…`）。两个开关控制后续行为，都有**无需改 flow 的默认值**：
 
 - `visibility?: 'listed' | 'hidden'`（flow 级 `defaults.visibility`，**插件默认 `hidden`**）——`hidden` 用 DSH 唯一的子会话标记 `origin: 'subagent'`（附带 `parentSession` 血统与 `delegationDepth: 1`）创建会话；Web 客户端会把 `origin === 'subagent'` 从所有工作区分组中过滤掉，成员不会再出现在「未分组」。注意这只是**可见性**：DSH 仍会持久化会话与投影缓存，没有“这个会话不要落盘”的开关。
-- `transcript?: 'none' | 'run'`（flow 级 `defaults.transcript`，**插件默认 `run`**）——`run` 会在会话销毁前把对话以 JSONL（首行 header + 每个事件）写到 `runs/<runId>/agents/<agentId>.jsonl`，并把路径放进运行结果的 `transcripts` 映射。这是与 run 绑定的持久审计副本（位于会话工作区内，通常就是跑 flow 的仓库目录）。
+- `transcript?: 'none' | 'run'`（flow 级 `defaults.transcript`，**插件默认 `run`**）——`run` 会在会话销毁前把对话以 JSONL（首行 header + 每个事件）写到 `runs/<runId>/agents/<agentId>.jsonl`，并把路径放进运行结果的 `transcripts` 映射。同一 agent 的多次调用会各写一份（`<agentId>-2.jsonl`…，结果 key 为 `<agentId>#2`…），不会互相覆盖。这是与 run 绑定的持久审计副本（位于会话工作区内，通常就是跑 flow 的仓库目录）。
+
+续跑语义是 **at-least-once**：被暂停/崩溃打断的节点可能重跑，所以 `code` 节点必须纯、未来的外部副作用（`command` 节点）必须幂等。所有终态（含 paused/cancelled）都会销毁本次运行的 agent 并导出 transcript；resume 时 session-mode agent 从持久化会话恢复。`parallel` 节点中途暂停会从它之前的 checkpoint 整体重跑；并行分支不得写同一个 state key（加载时校验）。
 
 ```js
 // flow.spec.js —— 需要 listed 且不要副本的 flow 显式关闭

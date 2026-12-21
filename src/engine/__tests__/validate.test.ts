@@ -217,6 +217,59 @@ describe('validate', () => {
     const withRelSkill = { a: { id: 'a', persona: 'p', model: { provider: 'x', model: 'y' }, memory: 'none' as const, skills: ['skills/s'] } }
     expect(validateAgents(withRelSkill).ok).toBe(false)
   })
+  it('validates onError on agent and decision nodes', () => {
+    const badAgent: FlowSpec = {
+      ...base,
+      nodes: {
+        main: { kind: 'agent', agent: 'a', task: 't', onError: { kind: 'retry', max: -1 } },
+      },
+    }
+    expect(validateFlowSpec(badAgent, agents, {}, readers).errors.join('; ')).toContain('onError.retry')
+    const badGoto: FlowSpec = {
+      ...base,
+      nodes: {
+        main: {
+          kind: 'decision', agent: 'a', task: 't', outputSchema: { type: 'object' }, store: 'out',
+          routeField: 'k', cases: {}, onError: { kind: 'goto', node: 'ghost' },
+        },
+      },
+    }
+    expect(validateFlowSpec(badGoto, agents, {}, readers).errors.join('; ')).toContain('onError.goto')
+  })
+  it('rejects conflicting state writes across parallel branches', () => {
+    const spec: FlowSpec = {
+      ...base,
+      nodes: {
+        main: {
+          kind: 'parallel',
+          branches: [
+            [{ kind: 'set', assign: { x: '1' } }],
+            [{ kind: 'set', assign: { x: '2' } }],
+          ],
+        },
+      },
+    }
+    const r = validateFlowSpec(spec, agents, {}, readers)
+    expect(r.ok).toBe(false)
+    expect(r.errors.join('; ')).toContain('both write state "x"')
+  })
+  it('finds session-agent reuse through decision targets in parallel branches', () => {
+    const spec: FlowSpec = {
+      ...base,
+      nodes: {
+        main: { kind: 'parallel', branches: [['dec'], ['other']] },
+        dec: {
+          kind: 'decision', agent: 'b', task: 'go', outputSchema: { type: 'object' }, store: 'out',
+          routeField: 'k', cases: { x: 'useA' }, default: 'useA',
+        },
+        useA: { kind: 'agent', agent: 'a', task: 't1' },
+        other: { kind: 'agent', agent: 'a', task: 't2' },
+      },
+    }
+    const r = validateFlowSpec(spec, agents, {}, readers)
+    expect(r.ok).toBe(false)
+    expect(r.errors.join('; ')).toContain('parallel reuses session-mode agent "a"')
+  })
   it('accepts valid sandbox modes and rejects unknown ones', () => {
     for (const mode of ['read-only', 'workspace-write', 'danger-full-access'] as const) {
       const ok = { a: { id: 'a', persona: 'p', model: { provider: 'x', model: 'y' }, memory: 'none' as const, sandbox: mode } }

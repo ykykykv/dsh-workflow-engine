@@ -7,19 +7,32 @@
  *
  * Seam resolution order:
  *   1. $DSH_SEAMS_DIR
- *   2. <dsh home>/profiles/node_modules/@deepseek-ai   (dsh's healed profile tree)
+ *   2. the global dsh install (`npm root -g`)  → `<dsh>/node_modules/@deepseek-ai`
+ *   3. <dsh home>/profiles/node_modules/@deepseek-ai   (dsh's healed profile tree)
  * where <dsh home> is $DSH_HOME or ~/.dsh.
  *
  * Usage: node scripts/typecheck-dsh.mjs [--print-config]
  */
-import { spawnSync } from 'node:child_process'
+import { execSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+function globalInstallSeams() {
+  try {
+    const root = execSync('npm root -g', { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    const dir = join(root, '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai')
+    return existsSync(dir) ? dir : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const seamsDir = process.env.DSH_SEAMS_DIR
+  ?? globalInstallSeams()
   ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'profiles', 'node_modules', '@deepseek-ai')
 
 /** Packages this plugin imports or receives through the host context. */

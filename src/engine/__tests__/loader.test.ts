@@ -191,4 +191,53 @@ describe('loader', () => {
     }`)
     await expect(loadFlow({ flow: dir })).rejects.toThrow(/outside the flow directory/)
   })
+
+  it('records code modules reachable only through a decision case', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-decision-code-'))
+    const dir = join(parent, 'flow')
+    mkdirSync(join(dir, 'code'), { recursive: true })
+    writeFileSync(join(dir, 'agents.js'), AGENTS)
+    writeFileSync(join(dir, 'code', 'step.mjs'), 'export default () => ({ value: 1 })')
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-decision-code',
+      state: { n: { type: 'number' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'decision', agent: 'worker', task: 'go', routeField: 'k', cases: { x: 'step' }, default: 'step' },
+        step: { kind: 'code', run: { module: './code/step.mjs' }, store: 'n' },
+      },
+    }`)
+    const loaded = await loadFlow({ flow: dir })
+    expect(loaded.bundle.map(entry => entry.file)).toContain('code/step.mjs')
+  })
+
+  it('hashes per-agent tool modules and skill folders', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-agent-bundle-'))
+    const dir = join(parent, 'flow')
+    const toolDir = join(parent, 'tools')
+    const skillDir = join(parent, 'skills', 'demo')
+    mkdirSync(dir)
+    mkdirSync(toolDir, { recursive: true })
+    mkdirSync(skillDir, { recursive: true })
+    const tool = join(toolDir, 'tool.js')
+    writeFileSync(tool, 'export function apply() {}')
+    writeFileSync(join(skillDir, 'SKILL.md'), '# skill')
+    writeFileSync(join(dir, 'agents.js'), `export const agents = {
+      w: { id: 'w', persona: 'p', model: { provider: 'p', model: 'm' }, memory: 'none',
+           tools: [${JSON.stringify(tool)}], skills: [${JSON.stringify(skillDir)}] },
+    }`)
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-agent-bundle', state: {}, entry: 'main',
+      nodes: { main: { kind: 'set', assign: { x: '1' } } },
+    }`)
+    const first = await loadFlow({ flow: dir })
+    expect(first.bundle.map(entry => entry.file)).toEqual(expect.arrayContaining([
+      tool.split('\\').join('/'),
+      join(skillDir, 'SKILL.md').split('\\').join('/'),
+    ]))
+    const before = hashSpec(first.spec, first.agents, first.bundle)
+    writeFileSync(tool, 'export function apply() { /* v2 */ }')
+    const second = await loadFlow({ flow: dir })
+    expect(hashSpec(second.spec, second.agents, second.bundle)).not.toBe(before)
+  })
 })

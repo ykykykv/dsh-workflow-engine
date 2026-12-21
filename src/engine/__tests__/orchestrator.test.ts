@@ -112,6 +112,113 @@ describe('orchestrator', () => {
     expect(r.error?.message).toContain('code nodes are not supported')
   })
 
+  it('restores map item/loopIndex/as context across a pause and resume', async () => {
+    const spec: FlowSpec = {
+      name: 'resume-map', state: { items: { type: 'array' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'map', items: 'items', as: 'work', forEach: ['step'] },
+        step: { kind: 'agent', agent: 'worker', task: 'task:{work}:{item}:{loopIndex}', store: 'out' },
+      },
+    }
+    const firstTasks: string[] = []
+    let tick = 0
+    const first = await runOrchestrator(spec, agents, { items: ['alpha', 'beta'] }, 'main', makeHooks({
+      runAgent: async (_node, task) => { firstTasks.push(task); return { ok: true, store: 'out', value: 'v' } },
+      now: () => tick++ * 100,
+      runTimeoutMs: () => 50,
+    }))
+    expect(first.stopReason).toBe('paused')
+    expect(firstTasks).toEqual(['task:alpha:alpha:0'])
+
+    const secondTasks: string[] = []
+    const second = await runOrchestrator(spec, agents, first.state, 'main', makeHooks({
+      runAgent: async (_node, task) => { secondTasks.push(task); return { ok: true, store: 'out', value: 'v' } },
+      now: () => 1_000,
+      runTimeoutMs: () => 10_000,
+    }), { lastNodeId: first.lastNodeId, stack: first.stack })
+    expect(second.stopReason).toBe('completed')
+    expect(secondTasks).toEqual(['task:beta:beta:1'])
+  })
+
+  it('scopes loopIndex to the enclosing loop after a nested loop ends', async () => {
+    const spec: FlowSpec = {
+      name: 'nested-loop', state: {},
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'loop', maxIter: 2, body: [
+            { kind: 'loop', maxIter: 2, body: [{ kind: 'agent', agent: 'worker', task: 'inner:{loopIndex}', store: 'out' }] },
+            { kind: 'agent', agent: 'worker', task: 'outer:{loopIndex}', store: 'out' },
+          ],
+        },
+      },
+    }
+    const tasks: string[] = []
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runAgent: async (_node, task) => { tasks.push(task); return { ok: true, store: 'out', value: 'v' } },
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(tasks).toEqual(['inner:1', 'inner:2', 'outer:1', 'inner:1', 'inner:2', 'outer:2'])
+  })
+
+  it('routes decisions inside parallel branches without touching the main stack', async () => {
+    const spec: FlowSpec = {
+      name: 'parallel-decision', state: { a: { type: 'string' }, b: { type: 'string' }, done: { type: 'string' }, rA: { type: 'json' }, rB: { type: 'json' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'sequence', nodes: ['p', 'after'] },
+        p: {
+          kind: 'parallel',
+          branches: [['decA'], ['decB']],
+        },
+        decA: {
+          kind: 'decision', agent: 'worker', task: 'route A',
+          outputSchema: { type: 'object', properties: { k: { type: 'string' } } },
+          store: 'rA', routeField: 'k',
+          cases: { x: 'setA' },
+        },
+        decB: {
+          kind: 'decision', agent: 'worker', task: 'route B',
+          outputSchema: { type: 'object', properties: { k: { type: 'string' } } },
+          store: 'rB', routeField: 'k',
+          cases: { x: 'setB' },
+        },
+        setA: { kind: 'set', assign: { a: '1' } },
+        setB: { kind: 'set', assign: { b: '1' } },
+        after: { kind: 'set', assign: { done: 'yes' } },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runAgent: async (node) => ({ ok: true, store: (node as { store?: string }).store, value: { k: 'x' } }),
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(r.state).toEqual({ rA: { k: 'x' }, rB: { k: 'x' }, a: 1, b: 1, done: 'yes' })
+  })
+
+  it('exposes enclosing map variables to parallel branches', async () => {
+    const spec: FlowSpec = {
+      name: 'parallel-in-map', state: { items: { type: 'array' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'map', items: 'items', as: 'work', forEach: ['p'] },
+        p: {
+          kind: 'parallel',
+          branches: [
+            [{ kind: 'code', run: 'return {}' }],
+            [{ kind: 'code', run: 'return {}' }],
+          ],
+        },
+      },
+    }
+    const seen: unknown[] = []
+    const r = await runOrchestrator(spec, agents, { items: ['x', 'y'] }, 'main', makeHooks({
+      runCode: async (_node, env) => { seen.push([env.work, env.item, env.loopIndex]); return { ok: true } },
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(seen).toEqual([['x', 'x', 0], ['x', 'x', 0], ['y', 'y', 1], ['y', 'y', 1]])
+  })
+
   it('executes a loop with break', async () => {
     const spec: FlowSpec = {
       name: 's', state: {},

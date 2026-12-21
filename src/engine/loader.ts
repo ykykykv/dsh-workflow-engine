@@ -112,9 +112,11 @@ export async function loadFlow(opts: LoadOptions): Promise<LoadedFlow> {
   const bundle: BundleFile[] = []
   const resolvedAgents = await resolvePersonas(agents, dir, bundle)
   await collectCodeModules(spec, dir, bundle)
-  bundle.sort((x, y) => (x.file < y.file ? -1 : x.file > y.file ? 1 : 0))
+  await collectAgentBundles(resolvedAgents, dir, bundle)
+  const unique = [...new Map(bundle.map(entry => [entry.file, entry])).values()]
+  unique.sort((x, y) => (x.file < y.file ? -1 : x.file > y.file ? 1 : 0))
 
-  return { spec, agents: resolvedAgents, dir, name: spec.name, input, bundle }
+  return { spec, agents: resolvedAgents, dir, name: spec.name, input, bundle: unique }
 }
 
 /** Hash one file's bytes and describe it relative to the flow directory. */
@@ -125,6 +127,43 @@ async function bundleEntry(flowDir: string, file: string): Promise<BundleFile> {
     throw new Error(`run_workflow: referenced file "${file}" is outside the flow directory "${flowDir}"`)
   }
   return { file: rel.split(sep).join('/'), sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.byteLength }
+}
+
+/** Hash one file that may live outside the flow directory (per-agent tools/skills). */
+async function bundleEntryAny(flowDir: string, file: string): Promise<BundleFile> {
+  const bytes = await readFile(file)
+  const rel = relative(flowDir, file)
+  const label = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+    ? rel.split(sep).join('/')
+    : file.split(sep).join('/')
+  return { file: label, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.byteLength }
+}
+
+/** Hash every file of a per-agent tool module or skill folder. The entry
+ * module's own transitive imports are not walked (documented limitation). */
+async function collectAgentBundles(
+  agents: Record<string, AgentConfig>,
+  flowDir: string,
+  bundle: BundleFile[],
+): Promise<void> {
+  const addDirectory = async (folder: string): Promise<void> => {
+    const entries = await readdir(folder, { withFileTypes: true })
+    for (const entry of entries) {
+      const child = join(folder, entry.name)
+      if (entry.isDirectory()) await addDirectory(child)
+      else if (entry.isFile()) bundle.push(await bundleEntryAny(flowDir, child))
+    }
+  }
+  for (const [id, agent] of Object.entries(agents)) {
+    for (const tool of agent.tools ?? []) {
+      if (!(await exists(tool))) throw new Error(`run_workflow: agent "${id}" tool module not found at "${tool}"`)
+      bundle.push(await bundleEntryAny(flowDir, tool))
+    }
+    for (const skill of agent.skills ?? []) {
+      if (!(await exists(skill))) throw new Error(`run_workflow: agent "${id}" skill folder not found at "${skill}"`)
+      await addDirectory(skill)
+    }
+  }
 }
 
 /** Resolve `personaRef` fields to their file text, recording each file. */

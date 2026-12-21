@@ -72,6 +72,8 @@ interface LiveAgent {
 export interface AgentRunnerOptions extends AgentPolicyDefaults {
   /** Called before a session is disposed when the effective transcript mode is `run`. */
   onTranscript?: (agentId: string, config: AgentConfig, session: Session) => Promise<void>
+  /** The flow's agent table: used to keep only session-mode agents in checkpoints. */
+  agents?: Record<string, AgentConfig>
 }
 
 export class AgentRunner {
@@ -87,7 +89,12 @@ export class AgentRunner {
     seedSessions?: Record<string, string>,
     private readonly options: AgentRunnerOptions = {},
   ) {
-    this.sessions = new SessionRegistry(seedSessions)
+    // Only session-mode agents carry memory across runs; one-shot sessions are
+    // always fresh and must not be seeded from an older checkpoint.
+    const seeded = seedSessions === undefined || options.agents === undefined
+      ? seedSessions
+      : Object.fromEntries(Object.entries(seedSessions).filter(([id]) => options.agents?.[id]?.memory === 'session'))
+    this.sessions = new SessionRegistry(seeded)
   }
 
   /** Stable session id for a session-mode agent within this run. */
@@ -95,9 +102,11 @@ export class AgentRunner {
     return toSessionId(this.sessions.id(agentId))
   }
 
-  /** agentId → sessionId mapping for checkpoint persistence. */
+  /** agentId → sessionId mapping for checkpoint persistence (session-mode only). */
   sessionMap(): Record<string, string> {
-    return this.sessions.map()
+    const map = this.sessions.map()
+    if (this.options.agents === undefined) return map
+    return Object.fromEntries(Object.entries(map).filter(([id]) => this.options.agents?.[id]?.memory === 'session'))
   }
 
   private workspaceDir(agentId: string): string {
@@ -138,7 +147,10 @@ export class AgentRunner {
   }
 
   private async runOneShot(call: SpawnCall): Promise<SpawnResult> {
-    const sid = call.structured ? toSessionId(randomUUID()) : this.sessionId(call.agentId)
+    // One-shot calls get a fresh session id every time: reusing a stable id
+    // would collide with the persisted log of the previous (disposed but kept)
+    // session and fail with SessionAlreadyExistsError.
+    const sid = toSessionId(randomUUID())
     let handle: LiveAgent
     try {
       handle = await this.materializeAgent(sid, call, false)
@@ -167,27 +179,20 @@ export class AgentRunner {
     const sid = this.sessionId(call.agentId)
     let live = this.live.get(call.agentId)
     if (!live) {
-      // Reuse a still-live session-mode agent (within-process resume of a
-      // paused run) before materializing fresh.
-      const existing = this.ctx.agents.get(sid)
-      if (existing) {
-        live = { handle: { agent: existing, dispose: async () => {} }, config: call.config }
-      } else {
-        try {
-          // Cross-process resume restores the persisted session (conversation
-          // memory); fall back to a fresh create if the session is unavailable.
-          if (this.sessions.isResuming(call.agentId)) {
-            try {
-              live = await this.materializeAgent(sid, call, true)
-            } catch {
-              live = await this.materializeAgent(sid, call, false)
-            }
-          } else {
+      try {
+        // Cross-process resume restores the persisted session (conversation
+        // memory); fall back to a fresh create if the session is unavailable.
+        if (this.sessions.isResuming(call.agentId)) {
+          try {
+            live = await this.materializeAgent(sid, call, true)
+          } catch {
             live = await this.materializeAgent(sid, call, false)
           }
-        } catch (error) {
-          return { ok: false, error: messageOf(error) }
+        } else {
+          live = await this.materializeAgent(sid, call, false)
         }
+      } catch (error) {
+        return { ok: false, error: messageOf(error) }
       }
       this.live.set(call.agentId, live)
     }

@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.0.24 — 2026-12-21 (unreleased)
+
+### Fixed
+
+- **Resume context**: `map`/`loop` context (`item`, `loopIndex`, `as` variables) is derived from
+  the active frames instead of transient fields, so resume inside a loop/map keeps the variables,
+  and nested loops/maps restore the enclosing scope after an inner loop ends.
+- **Parallel isolation**: each branch has its own execution stack; decisions, `goto`, and
+  checkpoints stay inside the branch, branches inherit the enclosing map/loop context, and a pause
+  inside `parallel` resumes from the last checkpoint before the parallel node (the node is
+  re-executed). Validation rejects declared writes to the same state key across branches.
+- **One-shot sessions**: `memory: 'none'` agent calls always mint a fresh session id (previously a
+  second non-structured call reused the id and failed with `SessionAlreadyExistsError`); checkpoints
+  keep only session-mode agents.
+- **Session lifecycle**: every run outcome (including paused/cancelled) now disposes live agents and
+  exports transcripts; the no-op dispose reuse path was removed so resumed runs release their
+  sessions, and transcript exports no longer overwrite each other (first `<agent>.jsonl`, later
+  `<agent>-N.jsonl`; result keys `<agent>`, `<agent>#N`).
+- **Code nodes** now receive the pause signal (`runAbort`) as well as cancellation.
+- **Flow bundle hashing** covers per-agent tool modules and skill-folder files; code modules
+  reachable only through `decision` cases are included in the bundle and parity checks.
+- **Validation**: `onError` is now validated on agent and decision nodes; decision targets
+  participate in the parallel session-agent conflict check; conflicting parallel state writes fail
+  at load time.
+- `typecheck:dsh` prefers the global dsh install (`npm root -g`) instead of the stale
+  `~/.dsh/profiles/node_modules` junction.
+
+### Notes
+
+- Nodes are at-least-once on resume: external side effects (future `command` nodes) must be
+  idempotent. Parallel nodes paused mid-flight are re-executed from their last checkpoint.
+- The new acceptance tests cover resume inside map/loop, nested loop scoping, decision routing in
+  parallel branches, parallel-within-map context, node-level `onError` validation, parallel write
+  conflicts, tools/skills hashing, and decision-case code modules.
+
 ## 0.0.23 — 2026-12-13 (unreleased)
 
 ### Added

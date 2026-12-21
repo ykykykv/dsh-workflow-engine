@@ -37,6 +37,10 @@ export function childRefs(n: FlowNode): (string | FlowNode)[] {
     case 'parallel': return n.branches.flat()
     case 'map': return n.forEach
     case 'loop': return n.body
+    case 'decision': return [
+      ...Object.values(n.cases).flatMap(ref => asRefList(ref)),
+      ...(n.default === undefined ? [] : asRefList(n.default)),
+    ]
     default: return []
   }
 }
@@ -49,7 +53,10 @@ export function resolveNode(spec: FlowSpec, ref: string | FlowNode): FlowNode | 
 /** Collect every agent id referenced by a node sub-tree (recursively). */
 export function collectAgentIds(spec: FlowSpec, refs: (string | FlowNode)[]): string[] {
   const out: string[] = []
+  const visited = new Set<string | FlowNode>()
   const visit = (ref: string | FlowNode): void => {
+    if (visited.has(ref)) return
+    visited.add(ref)
     const node = resolveNode(spec, ref)
     if (!node) return
     if (node.kind === 'agent' || node.kind === 'decision') out.push(node.agent)
@@ -208,10 +215,12 @@ export function validateFlowSpec(
       case 'agent':
         if (!agentIds.has(node.agent)) errors.push(`node ${id}: unknown agent "${node.agent}"`)
         checkTpl(node.task, readers, `node ${id}.task`)
+        if (node.onError !== undefined) validateOnError(node.onError, errors)
         break
       case 'decision':
         if (!agentIds.has(node.agent)) errors.push(`node ${id}: unknown agent "${node.agent}"`)
         checkTpl(node.task, readers, `node ${id}.task`)
+        if (node.onError !== undefined) validateOnError(node.onError, errors)
         for (const caseRef of Object.values(node.cases)) for (const r of asRefList(caseRef)) checkRefs(id, r)
         if (node.default !== undefined) for (const r of asRefList(node.default)) checkRefs(id, r)
         break
@@ -303,16 +312,49 @@ export function validateFlowSpec(
     validateBreakPlacement(spec, errors)
   }
 
+  // Parallel state conflicts: branches share one state object. Reject declared
+  // writes to the same key across branches (code patches are dynamic and not
+  // statically visible).
+  const declaredWrites = (refs: (string | FlowNode)[]): Set<string> => {
+    const keys = new Set<string>()
+    const visited = new Set<string | FlowNode>()
+    const visit = (ref: string | FlowNode): void => {
+      if (visited.has(ref)) return
+      visited.add(ref)
+      const node = resolveNode(spec, ref)
+      if (!node) return
+      if (node.kind === 'agent' || node.kind === 'decision' || node.kind === 'code') {
+        if (node.store !== undefined) keys.add(node.store)
+      } else if (node.kind === 'set') {
+        for (const k of Object.keys(node.assign)) keys.add(k)
+      } else if (node.kind === 'push') {
+        keys.add(node.into)
+      }
+      for (const r of childRefs(node)) visit(r)
+    }
+    for (const r of refs) visit(r)
+    return keys
+  }
+
   // Parallel same-session-agent conflict (G2): a parallel must not reuse a
   // `memory: session` agent across more than one branch.
   for (const [id, node] of Object.entries(spec.nodes)) {
     if (node.kind !== 'parallel') continue
     const seen = new Set<string>()
-    for (const branch of node.branches) {
+    const writers = new Map<string, number>()
+    for (const [branchIndex, branch] of node.branches.entries()) {
       const ids = new Set(collectAgentIds(spec, branch).filter(a => sessionAgents.has(a)))
       for (const a of ids) {
         if (seen.has(a)) errors.push(`node ${id}: parallel reuses session-mode agent "${a}" across branches`)
         seen.add(a)
+      }
+      for (const key of declaredWrites(branch)) {
+        const previous = writers.get(key)
+        if (previous !== undefined) {
+          errors.push(`node ${id}: parallel branches ${previous} and ${branchIndex} both write state "${key}"`)
+        } else {
+          writers.set(key, branchIndex)
+        }
       }
     }
   }

@@ -124,8 +124,16 @@ without any flow changes:
 - `transcript?: 'none' | 'run'` (flow-level `defaults.transcript`; **plugin default `run`**) —
   `run` writes a JSONL copy (header line + every event) to
   `runs/<runId>/agents/<agentId>.jsonl` before the session is disposed, and lists the paths in
-  the run result's `transcripts` map. This is the durable, run-scoped audit copy (inside the
-  session workspace, i.e. usually the repo running the flow).
+  the run result's `transcripts` map. Repeated calls of one agent get their own files (`<agentId>-2.jsonl`,
+  …) and keys (`<agentId>#2`, …) so nothing is overwritten. This is the durable, run-scoped audit
+  copy (inside the session workspace, i.e. usually the repo running the flow).
+
+Resume semantics are **at-least-once**: a node interrupted by a pause or crash may run again, so
+`code` nodes must be pure and any external side effect (a future `command` node) must be
+idempotent. Every outcome — including paused/cancelled — disposes run agents and exports
+transcripts; resuming rebuilds session-mode agents from the persisted session. A `parallel` node
+interrupted mid-flight is re-executed from the checkpoint before it, and its branches must not
+write the same state key (validated at load time).
 
 ```js
 // flow.spec.js — opt out for a flow that wants listed sessions and no copies
