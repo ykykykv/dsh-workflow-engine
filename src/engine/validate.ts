@@ -211,6 +211,13 @@ export function validateFlowSpec(
   if (spec.onError !== undefined) validateOnError(spec.onError, errors)
 
   const validateNode = (id: string, node: FlowNode): void => {
+    if (node.when !== undefined) checkPred(node.when, readers, `node ${id}.when`)
+    if (node.optional !== undefined && typeof node.optional !== 'boolean') {
+      errors.push(`node ${id}: optional must be a boolean`)
+    }
+    if (node.optional === true && !['agent', 'decision', 'code', 'command', 'flow'].includes(node.kind)) {
+      errors.push(`node ${id}: optional is only supported on agent/decision/code/command/flow nodes`)
+    }
     switch (node.kind) {
       case 'agent':
         if (!agentIds.has(node.agent)) errors.push(`node ${id}: unknown agent "${node.agent}"`)
@@ -267,6 +274,53 @@ export function validateFlowSpec(
         }
         if (node.timeoutMs !== undefined && (typeof node.timeoutMs !== 'number' || !(node.timeoutMs > 0))) {
           errors.push(`node ${id}: code.timeoutMs must be a positive number`)
+        }
+        if (node.onError !== undefined) validateOnError(node.onError, errors)
+        break
+      }
+      case 'command': {
+        if (typeof node.run !== 'string' || node.run.trim() === '') {
+          errors.push(`node ${id}: command.run must be a non-empty executable`)
+        }
+        if (node.args !== undefined && (!Array.isArray(node.args) || !node.args.every(arg => typeof arg === 'string'))) {
+          errors.push(`node ${id}: command.args must be an array of strings`)
+        }
+        if (node.cwd !== undefined && (typeof node.cwd !== 'string' || node.cwd === '')) {
+          errors.push(`node ${id}: command.cwd must be a non-empty string`)
+        }
+        if (node.env !== undefined) {
+          if (node.env === null || typeof node.env !== 'object' || Array.isArray(node.env)
+            || !Object.values(node.env).every(value => typeof value === 'string')) {
+            errors.push(`node ${id}: command.env must be an object of strings`)
+          }
+        }
+        if (node.parse !== undefined && node.parse !== 'json' && node.parse !== 'text') {
+          errors.push(`node ${id}: command.parse must be 'json' or 'text'`)
+        }
+        if (node.store !== undefined && (typeof node.store !== 'string' || node.store === '')) {
+          errors.push(`node ${id}: command.store must be a non-empty state key`)
+        }
+        if (node.timeoutMs !== undefined && (typeof node.timeoutMs !== 'number' || !(node.timeoutMs > 0))) {
+          errors.push(`node ${id}: command.timeoutMs must be a positive number`)
+        }
+        if (node.idempotencyKey !== undefined && (typeof node.idempotencyKey !== 'string' || node.idempotencyKey === '')) {
+          errors.push(`node ${id}: command.idempotencyKey must be a non-empty string`)
+        }
+        if (node.onError !== undefined) validateOnError(node.onError, errors)
+        break
+      }
+      case 'flow': {
+        if (typeof node.flow !== 'string' || node.flow.trim() === '') {
+          errors.push(`node ${id}: flow requires a non-empty flow reference`)
+        }
+        if (node.input !== undefined && (node.input === null || typeof node.input !== 'object' || Array.isArray(node.input))) {
+          errors.push(`node ${id}: flow.input must be an object`)
+        }
+        if (node.inheritState !== undefined && typeof node.inheritState !== 'boolean') {
+          errors.push(`node ${id}: flow.inheritState must be a boolean`)
+        }
+        if (node.store !== undefined && (typeof node.store !== 'string' || node.store === '')) {
+          errors.push(`node ${id}: flow.store must be a non-empty state key`)
         }
         if (node.onError !== undefined) validateOnError(node.onError, errors)
         break

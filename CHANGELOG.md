@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.0.26 — 2026-12-21 (unreleased)
+
+### Added
+
+- **`flow` (subflow) node**: call another static flow by built-in name, sibling directory, or
+  relative path. The child has its own spec/agents/personas/code/workspace, runs inside the
+  parent's runId and lease, and returns its final state via `store`; `inheritState: true` starts
+  from a copy of the parent state and merges the child's final state back. Child progress is not
+  checkpointed — a pause inside a subflow pauses the parent and resume re-runs the subflow node
+  (at-least-once). Depth limit 4, direct cycles rejected, child transcripts land under
+  `agents/<childFlow>/`.
+- **`when` guard** on every node (predicate evaluated before execution; false skips the node) and
+  **`optional`** on leaf nodes (`agent`/`decision`/`code`/`command`/`flow`): a failure is stored as
+  `{ error }` in the node's `store` (or node id) and execution continues, like `onError: continue`
+  without overriding an explicit node/spec `onError`.
+- README sections for subflows and the **supervisor pattern** (external ledger via `command`,
+  rule-based target selection, `subflow` capabilities, progress/stall/stop and final root report).
+- Tests: when/optional orchestration, subflow store/inheritState, subflow validation; probes 15
+  (`smoke-subflow`) and 16 (`smoke-guards`).
+
+### Notes
+
+- Subflow definitions resolve at execution time; resume validates only the parent flow's specHash.
+- The supervisor/ledger remains a pattern built from `command` + `code` + `agent` + `subflow` —
+  no engine-level ledger primitive is added.
+
+## 0.0.25 — 2026-12-21 (unreleased)
+
+### Added
+
+- **`command` node**: deterministic external step beside `code`/`agent`. Spawns one executable
+  directly (`run` + template `args`, **no shell**), default `cwd` = flow directory, stores stdout
+  in `store` (`parse: 'json'` default, or `'text'`), `timeoutMs` (default 5s, clamped), output cap
+  1 MiB per stream, non-zero exit → node error honoring `onError`.
+- Idempotency contract: resume is at-least-once; the child receives
+  `DSH_WORKFLOW_IDEMPOTENCY_KEY` (default `<flowId>:<runId>:<nodeId>`, overridable via
+  `idempotencyKey`), plus `DSH_WORKFLOW_FLOW_ID`/`RUN_ID`/`NODE_ID`/`RUN_DIR`. The command is
+  killed on timeout, cancellation, or a run-budget pause.
+- Cancellation during any primitive now returns `cancelled` (previously a cancellation during a
+  running node could surface as an error).
+- Tests: command executor (JSON/text/env/cwd/non-zero/timeout/abort/cap/no-store), orchestrator
+  command dispatch/retry/continue, validation; probe 14 (`smoke-command`).
+
+### Notes
+
+- Command runs in the plugin host process with the user's rights (not sandboxed) — shell-level
+  trust like the flow's JS; executables/scripts outside the flow are not hashed into `specHash`.
+- `args`, `cwd`, `env` values and `idempotencyKey` are rendered as templates: literal braces must
+  be escaped as `\{` / `\}` (same as other templates).
+
 ## 0.0.24 — 2026-12-21 (unreleased)
 
 ### Fixed

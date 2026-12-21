@@ -7,15 +7,16 @@ import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
-import type { Checkpoint, EngineConfig, RunWorkflowResult, RunWorkflowStarted, SandboxMode, StopReason } from './types.ts'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import type { Checkpoint, EngineConfig, EvalEnv, FlowCallNode, RunWorkflowResult, RunWorkflowStarted, SandboxMode, StopReason } from './types.ts'
 import { loadFlow, listBuiltins, type LoadedFlow } from './engine/loader.ts'
 import { materializeAgents } from './engine/materialize.ts'
 import { collectOutputs } from './engine/collect.ts'
 import { AgentRunner, type ParentScope } from './engine/spawn.ts'
 import { createMonitor, type WorkflowMonitor } from './engine/monitor.ts'
-import { runOrchestrator, type OrchestratorHooks } from './engine/orchestrator.ts'
+import { runOrchestrator, type OrchestratorHooks, type SubflowRunOutcome } from './engine/orchestrator.ts'
 import type { Frame } from './types.ts'
 import { hashSpec, parseCheckpoint, resumeAllowed, serializeCheckpoint, atomicWriteFile } from './engine/checkpoint.ts'
 import { assertSafeId } from './engine/validate.ts'
@@ -27,6 +28,7 @@ import { CodeFailError, executeCodeNode, type CodeNodeApi } from './engine/code.
 import { getPath } from './engine/path.ts'
 import { renderTemplate } from './engine/template.ts'
 import { writeTranscript } from './engine/transcript.ts'
+import { executeCommand } from './engine/command.ts'
 
 export const name = '@deepseek-ai/dsh-workflow-engine'
 export const inject = ['tools', 'agents']
@@ -369,20 +371,23 @@ async function executeRun(
 
     const transcripts: Record<string, string> = {}
     const transcriptCounts = new Map<string, number>()
+    const writeAgentTranscript = async (agentId: string, session: Session, scope?: string): Promise<void> => {
+      const keyBase = scope === undefined ? agentId : `${scope}/${agentId}`
+      const n = (transcriptCounts.get(keyBase) ?? 0) + 1
+      transcriptCounts.set(keyBase, n)
+      const stem = n === 1 ? agentId : `${agentId}-${n}`
+      const dir = join(workspaceRoot, flowId, 'runs', runId, 'agents', ...(scope === undefined ? [] : [scope]))
+      const file = await writeTranscript(dir, stem, session)
+      transcripts[n === 1 ? keyBase : `${keyBase}#${n}`] = file
+      const line = `[workflow:${flowId}] transcript ${keyBase} → ${file}`
+      control.onLog?.(line)
+      console.log(line)
+    }
     const runner = new AgentRunner(ctx, flowId, runId, workspaceRoot, control.parent, seedSessions, {
       defaultVisibility: loaded.spec.defaults?.visibility,
       defaultTranscript: loaded.spec.defaults?.transcript,
       agents: loaded.agents,
-      onTranscript: async (agentId, _config, session) => {
-        const n = (transcriptCounts.get(agentId) ?? 0) + 1
-        transcriptCounts.set(agentId, n)
-        const stem = n === 1 ? agentId : `${agentId}-${n}`
-        const file = await writeTranscript(join(workspaceRoot, flowId, 'runs', runId, 'agents'), stem, session)
-        transcripts[n === 1 ? agentId : `${agentId}#${n}`] = file
-        const line = `[workflow:${flowId}] transcript ${agentId} → ${file}`
-        control.onLog?.(line)
-        console.log(line)
-      },
+      onTranscript: async (agentId, _config, session) => writeAgentTranscript(agentId, session),
     })
     let seq = 0
 
@@ -417,6 +422,166 @@ async function executeRun(
     }
 
     const readers = defaultReaders()
+    const MAX_SUBFLOW_DEPTH = 4
+
+    // A subflow runs inside the parent run's lease/runId, with its own flow
+    // definition, agents and workspace. Child progress is not checkpointed:
+    // pausing inside a subflow pauses the parent, and resume re-runs the
+    // subflow node from its start (at-least-once).
+    const runChildFlow = async (
+      node: FlowCallNode,
+      nodeId: string,
+      env: EvalEnv,
+      depth: number,
+      ancestry: string[],
+    ): Promise<SubflowRunOutcome> => {
+      if (depth >= MAX_SUBFLOW_DEPTH) {
+        return { ok: false, error: `subflow depth limit (${MAX_SUBFLOW_DEPTH}) exceeded at "${node.flow}"` }
+      }
+      const renderInput = (value: unknown): unknown => {
+        if (typeof value === 'string') return renderTemplate(value, env, readers)
+        if (Array.isArray(value)) return value.map(renderInput)
+        if (value !== null && typeof value === 'object') {
+          const out: Record<string, unknown> = {}
+          for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = renderInput(item)
+          return out
+        }
+        return value
+      }
+      try {
+        const renderedInput = renderInput(node.input ?? {}) as Record<string, unknown>
+        const childInput = node.inheritState === true ? { ...env.state, ...renderedInput } : renderedInput
+        let flowRef = node.flow
+        if (isAbsolute(flowRef) || flowRef.includes('/') || flowRef.includes('\\')) {
+          flowRef = resolve(loaded.dir, flowRef)
+        } else {
+          const sibling = join(loaded.dir, flowRef)
+          if (existsSync(join(sibling, 'flow.spec.js')) && existsSync(join(sibling, 'agents.js'))) flowRef = sibling
+        }
+        const child = await loadFlow({ flow: flowRef, baseDir: workspaceRoot, input: childInput })
+        if (ancestry.includes(child.dir)) {
+          return { ok: false, error: `subflow cycle detected at "${child.spec.name}"` }
+        }
+        const childRunner = new AgentRunner(ctx, child.spec.name, runId, workspaceRoot, control.parent, undefined, {
+          defaultVisibility: child.spec.defaults?.visibility,
+          defaultTranscript: child.spec.defaults?.transcript,
+          agents: child.agents,
+          onTranscript: async (agentId, _config, session) => writeAgentTranscript(agentId, session, child.spec.name),
+        })
+        const childHooks: OrchestratorHooks = {
+          async runAgent(cNode, taskText) {
+            if (runAbort.signal.aborted) return { ok: false, error: 'run paused (timeout)' }
+            const cfg = child.agents[cNode.agent]
+            const result = await childRunner.call({
+              agentId: cNode.agent,
+              config: cfg,
+              taskText,
+              structured: cNode.outputSchema ? { schema: cNode.outputSchema } : undefined,
+              timeoutMs: clampTimeout(cNode.timeoutMs ?? child.spec.defaults?.timeoutMs, resolved.defaultTimeoutMs, resolved.maxTimeoutMs),
+              signal: AbortSignal.any([runAbort.signal, control.signal]),
+            })
+            return { ok: result.ok, store: cNode.store, value: result.value, error: result.error }
+          },
+          async runCode(cNode, cEnv) {
+            const api: CodeNodeApi = {
+              state: cEnv.state,
+              item: cEnv.item,
+              loopIndex: cEnv.loopIndex,
+              get: path => getPath(cEnv.state, path),
+              render: template => renderTemplate(template, cEnv, readers),
+              now: () => Date.now(),
+              log: (message) => {
+                const line = `[workflow:${child.spec.name}] code ${message}`
+                control.onLog?.(line)
+                console.log(line)
+              },
+              fail: (message: string): never => { throw new CodeFailError(message) },
+              signal: AbortSignal.any([control.signal, runAbort.signal]),
+            }
+            try {
+              const result = await executeCodeNode(cNode, api, {
+                baseDir: child.dir,
+                timeoutMs: clampTimeout(cNode.timeoutMs, 5_000, resolved.defaultTimeoutMs),
+              })
+              return { ok: true, ...result }
+            } catch (error) {
+              if (error instanceof CodeFailError) return { ok: false, fatal: true, error: error.message }
+              return { ok: false, error: messageOf(error) }
+            }
+          },
+          async runCommand(cNode, cNodeId, cEnv) {
+            const cwd = cNode.cwd === undefined
+              ? child.dir
+              : resolve(child.dir, renderTemplate(cNode.cwd, cEnv, readers))
+            const args = (cNode.args ?? []).map(arg => renderTemplate(arg, cEnv, readers))
+            const idempotencyKey = cNode.idempotencyKey === undefined
+              ? `${child.spec.name}:${runId}:${cNodeId}`
+              : renderTemplate(cNode.idempotencyKey, cEnv, readers)
+            const childEnv: Record<string, string | undefined> = { ...process.env }
+            for (const [key, value] of Object.entries(cNode.env ?? {})) {
+              childEnv[key] = renderTemplate(value, cEnv, readers)
+            }
+            childEnv.DSH_WORKFLOW_FLOW_ID = child.spec.name
+            childEnv.DSH_WORKFLOW_RUN_ID = runId
+            childEnv.DSH_WORKFLOW_NODE_ID = cNodeId
+            childEnv.DSH_WORKFLOW_IDEMPOTENCY_KEY = idempotencyKey
+            childEnv.DSH_WORKFLOW_RUN_DIR = join(workspaceRoot, child.spec.name, 'runs', runId)
+            try {
+              const result = await executeCommand(cNode, {
+                cwd,
+                args,
+                env: childEnv,
+                parse: cNode.parse ?? 'json',
+                timeoutMs: clampTimeout(cNode.timeoutMs, 5_000, resolved.defaultTimeoutMs),
+                signal: AbortSignal.any([control.signal, runAbort.signal]),
+              })
+              return { ok: true, ...result }
+            } catch (error) {
+              return { ok: false, error: messageOf(error) }
+            }
+          },
+          async runSubflow(cNode, cNodeId, cEnv) {
+            return await runChildFlow(cNode, cNodeId, cEnv, depth + 1, [...ancestry, child.dir])
+          },
+          emit: (event, payload) => {
+            const line = `[workflow:${flowId}] subflow:${child.spec.name} ${event}${payload === undefined ? '' : ` ${JSON.stringify(payload)}`}`
+            control.onLog?.(line)
+            console.log(line)
+          },
+          // Child progress is deliberately not checkpointed; the parent
+          // re-runs the subflow node on resume.
+          checkpoint: async () => {},
+          onPhase: (title) => {
+            control.onPhase?.(`${child.spec.name}:${title}`)
+            console.log(`[workflow:${child.spec.name}] phase ${title}`)
+          },
+          isCancelled: () => control.signal.aborted,
+          isRunPaused: () => runAbort.signal.aborted,
+          now: () => Date.now(),
+          runTimeoutMs: () => 0,
+          readers,
+        }
+        try {
+          const result = await runOrchestrator(
+            child.spec, child.agents, child.input, child.spec.entry, childHooks, undefined,
+            { flowId: child.spec.name, runId },
+          )
+          if (result.stopReason === 'paused') return { ok: false, paused: true }
+          if (result.stopReason === 'cancelled') return { ok: false, cancelled: true }
+          if (result.stopReason === 'failed') return { ok: false, error: result.error?.message ?? `subflow "${child.spec.name}" failed` }
+          if (result.stopReason === 'error') {
+            return { ok: false, error: result.error === undefined
+              ? `subflow "${child.spec.name}" failed`
+              : `${child.spec.name} ${result.error.node}: ${result.error.message}` }
+          }
+          return { ok: true, state: result.state }
+        } finally {
+          await childRunner.disposeAll()
+        }
+      } catch (error) {
+        return { ok: false, error: messageOf(error) }
+      }
+    }
     const hooks: OrchestratorHooks = {
       async runAgent(node, taskText) {
         if (runAbort.signal.aborted) return { ok: false, error: 'run paused (timeout)' }
@@ -461,6 +626,40 @@ async function executeRun(
           if (error instanceof CodeFailError) return { ok: false, fatal: true, error: error.message }
           return { ok: false, error: messageOf(error) }
         }
+      },
+      async runCommand(node, nodeId, env) {
+        const cwd = node.cwd === undefined
+          ? loaded.dir
+          : resolve(loaded.dir, renderTemplate(node.cwd, env, readers))
+        const args = (node.args ?? []).map(arg => renderTemplate(arg, env, readers))
+        const idempotencyKey = node.idempotencyKey === undefined
+          ? `${flowId}:${runId}:${nodeId}`
+          : renderTemplate(node.idempotencyKey, env, readers)
+        const childEnv: Record<string, string | undefined> = { ...process.env }
+        for (const [key, value] of Object.entries(node.env ?? {})) {
+          childEnv[key] = renderTemplate(value, env, readers)
+        }
+        childEnv.DSH_WORKFLOW_FLOW_ID = flowId
+        childEnv.DSH_WORKFLOW_RUN_ID = runId
+        childEnv.DSH_WORKFLOW_NODE_ID = nodeId
+        childEnv.DSH_WORKFLOW_IDEMPOTENCY_KEY = idempotencyKey
+        childEnv.DSH_WORKFLOW_RUN_DIR = join(workspaceRoot, flowId, 'runs', runId)
+        try {
+          const result = await executeCommand(node, {
+            cwd,
+            args,
+            env: childEnv,
+            parse: node.parse ?? 'json',
+            timeoutMs: clampTimeout(node.timeoutMs, 5_000, resolved.defaultTimeoutMs),
+            signal: AbortSignal.any([control.signal, runAbort.signal]),
+          })
+          return { ok: true, ...result }
+        } catch (error) {
+          return { ok: false, error: messageOf(error) }
+        }
+      },
+      async runSubflow(node, nodeId, env) {
+        return await runChildFlow(node, nodeId, env, 0, [loaded.dir])
       },
       emit: (event, payload) => {
         const line = `[workflow:${flowId}] ${event}${payload === undefined ? '' : ` ${JSON.stringify(payload)}`}`

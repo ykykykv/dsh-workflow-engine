@@ -29,8 +29,16 @@ export type OnErrorPolicy =
 /** A JSON-Schema node used for decision output. */
 export type JsonSchema = Record<string, unknown>
 
+/** Common node guards: `when` skips a node; `optional` tolerates a leaf failure. */
+export interface NodeGuards {
+  /** Predicate evaluated before the node; false skips it (flat nodes only for isCompound). */
+  when?: string
+  /** Leaf nodes only: a failure is recorded like onError continue instead of aborting. */
+  optional?: boolean
+}
+
 /** Agent node: call one agent with a templated task. */
-export interface AgentNode {
+export interface AgentNode extends NodeGuards {
   kind: 'agent'
   agent: string
   task: string
@@ -41,7 +49,7 @@ export interface AgentNode {
 }
 
 /** Decision node: a routing agent whose schema-validated output selects a case. */
-export interface DecisionNode {
+export interface DecisionNode extends NodeGuards {
   kind: 'decision'
   agent: string
   task: string
@@ -57,61 +65,61 @@ export interface DecisionNode {
 }
 
 /** Deterministic predicate branch. */
-export interface BranchNode {
+export interface BranchNode extends NodeGuards {
   kind: 'branch'
   if: string
   then: string | string[]
   else?: string | string[]
 }
 
-export interface SequenceNode {
+export interface SequenceNode extends NodeGuards {
   kind: 'sequence'
   nodes: (string | FlowNode)[]
 }
 
-export interface ParallelNode {
+export interface ParallelNode extends NodeGuards {
   kind: 'parallel'
   branches: (string | FlowNode)[][]
 }
 
-export interface MapNode {
+export interface MapNode extends NodeGuards {
   kind: 'map'
   items: string
   as: string
   forEach: (string | FlowNode)[]
 }
 
-export interface LoopNode {
+export interface LoopNode extends NodeGuards {
   kind: 'loop'
   body: (string | FlowNode)[]
   until?: string
   maxIter: number
 }
 
-export interface SetNode {
+export interface SetNode extends NodeGuards {
   kind: 'set'
   assign: Record<string, string>
 }
 
 /** Append a structured object to an array state key (accumulation). */
-export interface PushNode {
+export interface PushNode extends NodeGuards {
   kind: 'push'
   into: string
   value: Record<string, string>
 }
 
-export interface EmitNode {
+export interface EmitNode extends NodeGuards {
   kind: 'emit'
   event: string
   payload?: Record<string, string>
 }
 
-export interface BreakNode {
+export interface BreakNode extends NodeGuards {
   kind: 'break'
 }
 
 /** Fail the run with an explicit message (stopReason 'failed'). */
-export interface FailNode {
+export interface FailNode extends NodeGuards {
   kind: 'fail'
   message: string
 }
@@ -120,7 +128,7 @@ export interface FailNode {
  * Deterministic step: a plain function with a narrow API. It is NOT "writing
  * the flow in code" — control flow stays in the graph; this node only computes.
  */
-export interface CodeNode {
+export interface CodeNode extends NodeGuards {
   kind: 'code'
   /**
    * Inline body (a function body with `return`, compiled in-process) or a
@@ -131,6 +139,45 @@ export interface CodeNode {
   store?: string
   /** Cooperative timeout for async bodies (default 5s, clamped by the plugin). */
   timeoutMs?: number
+  onError?: OnErrorPolicy
+}
+
+/**
+ * Deterministic external step: spawn an executable directly (no shell) and
+ * store its stdout (JSON by default) in state. External side effects must
+ * dedupe by `DSH_WORKFLOW_IDEMPOTENCY_KEY` — resume is at-least-once.
+ */
+export interface CommandNode extends NodeGuards {
+  kind: 'command'
+  /** Executable path or PATH-resolved name (no shell). */
+  run: string
+  /** Arguments (templates rendered against state/item/loopIndex). */
+  args?: string[]
+  /** Working directory (template; relative values resolve against the flow dir). */
+  cwd?: string
+  /** Extra environment variables (templates). */
+  env?: Record<string, string>
+  /** How to parse stdout when `store` is set. Default `json`. */
+  parse?: 'json' | 'text'
+  /** State key receiving the parsed value (omit if output is unused). */
+  store?: string
+  timeoutMs?: number
+  /** Template for the idempotency key (default `<flowId>:<runId>:<nodeId>`). */
+  idempotencyKey?: string
+  onError?: OnErrorPolicy
+}
+
+/** Call another static flow as a nested subflow (its own agents/config). */
+export interface FlowCallNode extends NodeGuards {
+  kind: 'flow'
+  /** Flow name (built-in), sibling directory name, or path relative to this flow. */
+  flow: string
+  /** Input values (templates); defaults to `{}`. */
+  input?: Record<string, unknown>
+  /** Start with a copy of the parent state and merge the child's final state back. */
+  inheritState?: boolean
+  /** State key receiving the child's final state. */
+  store?: string
   onError?: OnErrorPolicy
 }
 
@@ -148,6 +195,8 @@ export type FlowNode =
   | BreakNode
   | FailNode
   | CodeNode
+  | CommandNode
+  | FlowCallNode
 
 /** One declarative workflow. */
 export interface FlowSpec {

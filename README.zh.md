@@ -59,7 +59,7 @@ run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导
 
 ## 编写 flow
 
-每个 flow 是一个目录，含 `agents.js`、`flow.spec.js` 两个 JS 数据模块，以及可选的 bundle 文件：`personas/<name>.md`（供 `personaRef` 引用）与 `code/<name>.mjs`（供 code 节点引用）。节点：`agent/decision/code/branch/sequence/parallel/map/loop/set/push/emit/break/fail`。模板只做取值（支持 `{flowId}`/`{runId}`/裸路径 `{splitResult.tasks}`），逻辑放谓词（`branch.if`、`loop.until`）。每个 `loop` 必须带 `maxIter`（`break` 须位于循环内，引擎校验）；`fail` 节点令运行以 `stopReason:'failed'` 结束。`decision` 节点可用 `routeField` 指定结构化输出中用于路由的字段，按 `cases`（键为字段值的字符串）跳转，`default` 兜底。spec 级 `defaults: { timeoutMs, runTimeoutMs }` 可覆盖插件配置的默认超时；spec 的 `timeoutMs` 被 clamp 到 `[defaultTimeoutMs, maxTimeoutMs]`（config），可调高、不可低于全局下限。续跑（resumeRunId）会恢复流程 state/stack **并恢复** session-mode agent 的会话记忆（其持久化会话被 resume；缺失则回退新建）。`runTimeoutMs` 到点会**打断在跑的 agent**（暂停优先于重试/报错）。`flowId`/`agentId`/`runId` 仅允许 `[a-zA-Z0-9_-]`（防目录穿越）。
+每个 flow 是一个目录，含 `agents.js`、`flow.spec.js` 两个 JS 数据模块，以及可选的 bundle 文件：`personas/<name>.md`（供 `personaRef` 引用）与 `code/<name>.mjs`（供 code 节点引用）。节点：`agent/decision/code/command/flow/branch/sequence/parallel/map/loop/set/push/emit/break/fail`。所有节点都支持 `when`（谓词为 false 则跳过该节点；谓词里的字符串字面量必须加引号，如 `status=='yes'`，不带引号的词按 state 路径解析）；叶子节点（`agent`/`decision`/`code`/`command`/`flow`）支持 `optional: true`（失败时把 `{ error }` 写进节点的 `store` 或节点 id 并继续，效果类似 `onError: continue`，但不会覆盖节点/flow 显式声明的 `onError`）。模板只做取值（支持 `{flowId}`/`{runId}`/裸路径 `{splitResult.tasks}`），逻辑放谓词（`branch.if`、`loop.until`）。每个 `loop` 必须带 `maxIter`（`break` 须位于循环内，引擎校验）；`fail` 节点令运行以 `stopReason:'failed'` 结束。`decision` 节点可用 `routeField` 指定结构化输出中用于路由的字段，按 `cases`（键为字段值的字符串）跳转，`default` 兜底。spec 级 `defaults: { timeoutMs, runTimeoutMs }` 可覆盖插件配置的默认超时；spec 的 `timeoutMs` 被 clamp 到 `[defaultTimeoutMs, maxTimeoutMs]`（config），可调高、不可低于全局下限。续跑（resumeRunId）会恢复流程 state/stack **并恢复** session-mode agent 的会话记忆（其持久化会话被 resume；缺失则回退新建）。`runTimeoutMs` 到点会**打断在跑的 agent**（暂停优先于重试/报错）。`flowId`/`agentId`/`runId` 仅允许 `[a-zA-Z0-9_-]`（防目录穿越）。
 
 **bundle 与哈希**：加载时解析 `personaRef` 与所有 code 模块，按内容把每个文件记入 flow bundle，并计入 `specHash`——改 persona/code 会让旧 checkpoint 无法静默续跑（混跑新旧代码）。
 
@@ -110,6 +110,62 @@ export default ({ state, get, fail }) => {
 - **必须是纯函数**：resume 会重放 code 节点，I/O 会执行两次。`timeoutMs`（默认 5s）是协作式超时，只对 async body 生效，在 await 边界检查。
 - code body 是宿主进程里的可信代码（与 `flow.spec.js` 同级信任）；它拿不到 `ctx`，也不能启动 agent。
 - 内联 body 适合一行表达式；更长的逻辑用模块，便于测试与 review。
+
+### command 节点（确定性外部步骤）
+
+`command` 节点直接 spawn 一个可执行文件（**不经 shell**）+ 参数数组，把 stdout 存进 state——用于必须放在 flow 的 JS bundle 之外的确定性步骤（Python 脚本、CLI、数据脚本）。
+
+```js
+ledger: {
+  kind: 'command',
+  run: 'python',
+  args: ['tools/research_ledger.py', '--load-obligations', '{state.goalId}'],
+  cwd: 'D:/proj',
+  store: 'obligations',
+  parse: 'json',
+  timeoutMs: 30000,
+  idempotencyKey: 'ledger:load:{runId}:{state.goalId}',
+}
+```
+
+- `run` 直接 spawn + `args`（模板）——**无 shell**；`cwd` 默认是 flow 目录（模板，相对值相对 flow 目录解析）。`parse`：`json`（默认，有 `store` 时必须合法）或 `text`（trim 后的 stdout）；不写 `store` 则忽略输出。
+- `args`、`cwd`、`env` 值、`idempotencyKey` 都按模板渲染：字面量 `{` / `}` 必须写成 `\{` / `\}`（内联 JSON 脚本需要）。
+- `timeoutMs` 默认 5s（受插件 clamp）；超时、取消或 run 预算暂停都会 kill 子进程；stdout/stderr 各上限 1 MiB。
+- 非零退出是节点错误（走 `onError`），错误消息带 stderr 尾部。
+- **幂等**：续跑是 at-least-once，有外部副作用的命令必须按 `DSH_WORKFLOW_IDEMPOTENCY_KEY` 去重（默认 `<flowId>:<runId>:<nodeId>`，可用 `idempotencyKey` 模板覆盖）。子进程还会收到 `DSH_WORKFLOW_FLOW_ID`、`DSH_WORKFLOW_RUN_ID`、`DSH_WORKFLOW_NODE_ID`、`DSH_WORKFLOW_RUN_DIR`。
+- 命令在插件宿主进程里以当前用户权限执行（**不受沙箱约束**）——与 flow 的 JS 同级信任。flow 之外的可执行文件/脚本**不会**进入 `specHash`，需自行版本化。
+
+### subflow（`flow` 节点）
+
+`flow` 节点调用另一个静态 flow（内置名、同级目录名，或相对当前 flow 目录的路径）：
+
+```js
+call: {
+  kind: 'flow', flow: './child',
+  input: { n: '{state.n}' },   // 子流程初始 state
+  store: 'childResult',        // 接收子流程最终 state
+},
+```
+
+- `inheritState: true`：子流程从父 state 的副本（叠加 `input`）开始，结束后把子流程 state 合并回父；否则子流程只看到 `input`。
+- 子流程有自己的 `flow.spec.js` / `agents.js` / persona / code 模块和 agent 工作区；它运行在父流程的 runId 与租约之内，transcript 写到 `agents/<childFlowName>/` 并并入结果的 `transcripts`。
+- **暂停语义**：子流程内部不写 checkpoint。子流程中途暂停会让父流程暂停，恢复时重跑整个 subflow 节点（at-least-once，与 `parallel` 相同）。递归深度上限 4，直接环会被拒绝；运行预算与父共享。
+- 子流程定义在运行时解析；resume 时只校验父流程自己的 specHash。
+
+### supervisor 模式（账本 + 静态 flow）
+
+无人值守的 supervisor 就是普通的静态 flow，由上面的原语组合而成，不需要新引擎节点：
+
+```text
+loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
+→ subflow(research | planning | prove | ...) → recordResult(command) → progressCheck(code)
+→ loop（maxIter）直到完成 / 预算耗尽 / stall → 最终状态报告（command/agent）
+```
+
+- **账本**放在引擎之外（SQLite / JSON 文件），通过 `command` 节点读写：引擎 state 只放 ID 和小摘要，保证 checkpoint 小且可续跑。
+- 所有账本写入都要用 `DSH_WORKFLOW_IDEMPOTENCY_KEY`（或 cycle/业务 key）做幂等；续跑是 at-least-once。
+- 确定性规则（`code`：依赖/required/覆盖检查、停止条件、stall 计数）决定**是否继续**；规则不明确时由 agent 决定**往哪走**（target/action）。条件/可选步骤用 `when`/`optional`，可复用能力用 `subflow`。
+- 每轮最终都产出一份 root 状态报告（proved/refuted/未闭 gap/下一步），让运行回到原始 root 目标而不是漂移。
 
 **单 agent 工具与技能（按文件/文件夹绝对路径加载）**：`AgentConfig.tools` 为**绝对路径**的 ESM 插件模块文件（`.js/.mjs/.ts`，导出 Cordis 插件 `apply(ctx)`，内部 `ctx.tools.register`），加载到该 agent 作用域（仅该 agent 可见）；缺失/非法文件在创建 agent 时 fail-loud。`AgentConfig.skills` 为**直接含 `SKILL.md` 的技能文件夹**（绝对路径）——引擎以其父目录为隔离技能根（`includeDefaultRoots:false`），该 agent 只见这些技能。加载任意代码属 shell 级信任。
 

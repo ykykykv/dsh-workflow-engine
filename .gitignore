@@ -27,3 +27,6 @@ lib/
 /compat-hidden/
 /compat-defaults/
 /compat-oneshot/
+/compat-command/
+/compat-subflow/
+/compat-guards/

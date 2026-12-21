@@ -67,6 +67,35 @@ describe('validate', () => {
     const transcript = validateFlowSpec({ ...base, defaults: { transcript: 'all' as unknown as 'run' } }, agents, {}, readers)
     expect(transcript.errors.join('; ')).toContain('defaults.transcript')
   })
+  it('validates command node shape', () => {
+    const bad = (node: FlowSpec['nodes'][string]): string => {
+      const r = validateFlowSpec({ ...base, nodes: { main: node } }, agents, {}, readers)
+      return r.errors.join('; ')
+    }
+    expect(bad({ kind: 'command', run: '  ' })).toContain('command.run must be a non-empty executable')
+    expect(bad({ kind: 'command', run: 'echo', args: 'x' as never })).toContain('command.args must be an array of strings')
+    expect(bad({ kind: 'command', run: 'echo', cwd: '' })).toContain('command.cwd must be a non-empty string')
+    expect(bad({ kind: 'command', run: 'echo', env: { A: 1 } as never })).toContain('command.env must be an object of strings')
+    expect(bad({ kind: 'command', run: 'echo', parse: 'xml' as never })).toContain("command.parse must be 'json' or 'text'")
+    expect(bad({ kind: 'command', run: 'echo', store: '' })).toContain('command.store must be a non-empty state key')
+    expect(bad({ kind: 'command', run: 'echo', timeoutMs: 0 })).toContain('command.timeoutMs must be a positive number')
+    expect(bad({ kind: 'command', run: 'echo', idempotencyKey: '' })).toContain('command.idempotencyKey must be a non-empty string')
+    expect(bad({ kind: 'command', run: 'echo', store: 'out', args: ['-e', 'x'], env: { A: '1' }, parse: 'text', timeoutMs: 1000, idempotencyKey: 'k' })).toBe('')
+  })
+  it('validates when/optional guards and flow nodes', () => {
+    const bad = (node: FlowSpec['nodes'][string]): string => {
+      const r = validateFlowSpec({ ...base, nodes: { main: node } }, agents, {}, readers)
+      return r.errors.join('; ')
+    }
+    expect(bad({ kind: 'loop', maxIter: 1, body: [{ kind: 'set', assign: { x: '1' } }], optional: true })).toContain('optional is only supported')
+    expect(bad({ kind: 'flow', flow: '  ' })).toContain('flow requires a non-empty flow reference')
+    expect(bad({ kind: 'flow', flow: 'child', input: [] as never })).toContain('flow.input must be an object')
+    expect(bad({ kind: 'flow', flow: 'child', inheritState: 'yes' as never })).toContain('flow.inheritState must be a boolean')
+    expect(bad({ kind: 'flow', flow: 'child', store: '' })).toContain('flow.store must be a non-empty state key')
+    expect(bad({ kind: 'flow', flow: 'child', onError: { kind: 'goto', node: 'ghost' } })).toContain('onError.goto')
+    expect(bad({ kind: 'flow', flow: 'child', input: { n: '1' }, inheritState: true, store: 'out', optional: true })).toBe('')
+    expect(bad({ kind: 'sequence', when: 'go==true', nodes: [{ kind: 'set', assign: { x: '1' } }] })).toBe('')
+  })
   it('requires exactly one of persona / personaRef', () => {
     const both = {
       ...agents,

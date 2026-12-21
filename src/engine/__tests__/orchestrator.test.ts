@@ -101,6 +101,93 @@ describe('orchestrator', () => {
     expect(calls).toBe(2)
   })
 
+  it('runs command nodes through the injected executor', async () => {
+    const spec: FlowSpec = {
+      name: 'command', state: { out: { type: 'json' } },
+      entry: 'main',
+      nodes: { main: { kind: 'command', run: 'echo', store: 'out' } },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runCommand: async () => ({ ok: true, value: { n: 7 } }),
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(r.state['out']).toEqual({ n: 7 })
+
+    const missing = await runOrchestrator(spec, agents, {}, 'main', makeHooks())
+    expect(missing.stopReason).toBe('error')
+    expect(missing.error?.message).toContain('command nodes are not supported')
+
+    let calls = 0
+    const retrySpec: FlowSpec = {
+      ...spec,
+      nodes: { main: { kind: 'command', run: 'echo', store: 'out', onError: { kind: 'retry', max: 1 } } },
+    }
+    const retried = await runOrchestrator(retrySpec, agents, {}, 'main', makeHooks({
+      runCommand: async () => { calls++; return calls === 1 ? { ok: false, error: 'first' } : { ok: true, value: { n: 8 } } },
+    }))
+    expect(retried.stopReason).toBe('completed')
+    expect(calls).toBe(2)
+    expect(retried.state['out']).toEqual({ n: 8 })
+  })
+
+  it('records a command failure per onError continue', async () => {
+    const spec: FlowSpec = {
+      name: 'command-continue', state: { out: { type: 'json' } },
+      entry: 'main',
+      nodes: { main: { kind: 'command', run: 'echo', store: 'out', onError: { kind: 'continue', store: 'out' } } },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runCommand: async () => ({ ok: false, error: 'bad' }),
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(r.state['out']).toEqual({ error: 'bad' })
+  })
+
+  it('skips a node whose when predicate is false and tolerates optional failures', async () => {
+    const spec: FlowSpec = {
+      name: 'guards', state: { out: { type: 'json' }, skipped: { type: 'string' }, done: { type: 'string' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'sequence', nodes: ['skip', 'opt', 'done'] },
+        skip: { kind: 'agent', agent: 'worker', task: 'never', store: 'skipped', when: 'go==true' },
+        opt: { kind: 'code', run: 'x', store: 'out', optional: true },
+        done: { kind: 'set', assign: { done: 'yes' } },
+      },
+    }
+    let agentCalls = 0
+    const r = await runOrchestrator(spec, agents, { go: false }, 'main', makeHooks({
+      runAgent: async () => { agentCalls++; return { ok: true, store: 'skipped', value: 'ran' } },
+      runCode: async () => ({ ok: false, error: 'boom' }),
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(agentCalls).toBe(0)
+    expect(r.state['skipped']).toBeUndefined()
+    expect(r.state['out']).toEqual({ error: 'boom' })
+    expect(r.state['done']).toBe('yes')
+  })
+
+  it('runs subflow nodes through the hook, storing or merging child state', async () => {
+    const spec: FlowSpec = {
+      name: 'subflow', state: { out: { type: 'json' }, x: { type: 'number' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'sequence', nodes: ['call', 'inherit'] },
+        call: { kind: 'flow', flow: 'child', input: { n: 1 }, store: 'out' },
+        inherit: { kind: 'flow', flow: 'child', inheritState: true },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runSubflow: async () => ({ ok: true, state: { n: 2, x: 9 } }),
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(r.state['out']).toEqual({ n: 2, x: 9 })
+    expect(r.state['x']).toBe(9)
+
+    const missing = await runOrchestrator(spec, agents, {}, 'main', makeHooks())
+    expect(missing.stopReason).toBe('error')
+    expect(missing.error?.message).toContain('flow nodes are not supported')
+  })
+
   it('rejects a code node when the runtime has no executor', async () => {
     const spec: FlowSpec = {
       name: 'no-code', state: {},

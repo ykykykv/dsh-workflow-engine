@@ -5,7 +5,7 @@
  * @module @deepseek-ai/dsh-workflow-engine/orchestrator
  */
 
-import type { AgentConfig, AgentNode, CodeNode, DecisionNode, EvalEnv, FlowNode, FlowSpec, Frame, OnErrorPolicy } from '../types.ts'
+import type { AgentConfig, AgentNode, CodeNode, CommandNode, DecisionNode, EvalEnv, FlowCallNode, FlowNode, FlowSpec, Frame, OnErrorPolicy } from '../types.ts'
 import { resolveNode } from './validate.ts'
 import { getPath } from './path.ts'
 import { renderTemplate, type ReaderRegistry } from './template.ts'
@@ -30,6 +30,22 @@ export interface CodeRunOutcome {
   error?: string
 }
 
+/** Result of one `command` node execution. */
+export interface CommandRunOutcome {
+  ok: boolean
+  value?: unknown
+  error?: string
+}
+
+/** Result of one `flow` (subflow) node execution. */
+export interface SubflowRunOutcome {
+  ok: boolean
+  state?: Record<string, unknown>
+  paused?: boolean
+  cancelled?: boolean
+  error?: string
+}
+
 /** Environment a code node sees (state + map/loop position). */
 export type CodeEnv = EvalEnv
 
@@ -37,6 +53,10 @@ export interface OrchestratorHooks {
   runAgent(node: AgentNode | DecisionNode, taskText: string): Promise<AgentRunOutcome>
   /** Deterministic step. Omitted runtimes reject `code` nodes instead of skipping them. */
   runCode?(node: CodeNode, env: EvalEnv): Promise<CodeRunOutcome>
+  /** Deterministic external step. Omitted runtimes reject `command` nodes. */
+  runCommand?(node: CommandNode, nodeId: string, env: EvalEnv): Promise<CommandRunOutcome>
+  /** Nested static flow. Omitted runtimes reject `flow` nodes. */
+  runSubflow?(node: FlowCallNode, nodeId: string, env: EvalEnv): Promise<SubflowRunOutcome>
   emit(event: string, payload: Record<string, unknown> | undefined): void
   checkpoint(snapshot: { lastNodeId: string | null; stack: Frame[]; state: Record<string, unknown> }): void | Promise<void>
   onPhase(title: string): void
@@ -176,7 +196,7 @@ export async function runOrchestrator(
   /** Apply node/spec onError after an agent, decision, or code call failed. */
   const handleFailure = (
     run: RunCtx,
-    node: { store?: string; onError?: OnErrorPolicy },
+    node: { store?: string; optional?: boolean; onError?: OnErrorPolicy },
     nodeId: string,
     outcome: { store?: string; error?: string },
     what: string,
@@ -190,6 +210,10 @@ export async function runOrchestrator(
       // A goto inside a parallel branch stays inside that branch.
       run.stack.length = 0
       run.stack.push({ type: 'seq', refs: [p.node], index: 0, checkpoint: false })
+      return { kind: 'ok' }
+    }
+    if (node.optional === true) {
+      run.state[node.store ?? nodeId] = { error: outcome.error ?? `${what} failed` }
       return { kind: 'ok' }
     }
     return { kind: 'error', node: nodeId, message: outcome.error ?? `node ${nodeId} failed` }
@@ -282,6 +306,47 @@ export async function runOrchestrator(
         if (outcome.signal === 'break') return { kind: 'break' }
         return { kind: 'ok' }
       }
+      case 'command': {
+        if (run.hooks.runCommand === undefined) {
+          return { kind: 'error', node: nodeId, message: 'command nodes are not supported by this runtime' }
+        }
+        const retryMax = node.onError?.kind === 'retry' ? (node.onError.max ?? 0) : 0
+        let outcome: CommandRunOutcome = { ok: false, error: 'unknown' }
+        for (let attempt = 0; attempt <= retryMax; attempt++) {
+          outcome = await run.hooks.runCommand(node, nodeId, env(run))
+          if (outcome.ok) break
+          if (run.hooks.isRunPaused?.()) break
+        }
+        run.lastNodeId = nodeId
+        if (!outcome.ok) {
+          if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
+          return handleFailure(run, node, nodeId, outcome, 'command')
+        }
+        if (node.store !== undefined && 'value' in outcome) run.state[node.store] = outcome.value
+        return { kind: 'ok' }
+      }
+      case 'flow': {
+        if (run.hooks.runSubflow === undefined) {
+          return { kind: 'error', node: nodeId, message: 'flow nodes are not supported by this runtime' }
+        }
+        const retryMax = node.onError?.kind === 'retry' ? (node.onError.max ?? 0) : 0
+        let outcome: SubflowRunOutcome = { ok: false, error: 'unknown' }
+        for (let attempt = 0; attempt <= retryMax; attempt++) {
+          outcome = await run.hooks.runSubflow(node, nodeId, env(run))
+          if (outcome.ok || outcome.paused === true || outcome.cancelled === true) break
+          if (run.hooks.isRunPaused?.()) break
+        }
+        run.lastNodeId = nodeId
+        if (outcome.cancelled === true) return { kind: 'cancelled' }
+        if (outcome.paused === true) return { kind: 'paused' }
+        if (!outcome.ok) {
+          if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
+          return handleFailure(run, node, nodeId, outcome, 'subflow')
+        }
+        if (node.inheritState === true && outcome.state !== undefined) Object.assign(run.state, outcome.state)
+        if (node.store !== undefined) run.state[node.store] = outcome.state
+        return { kind: 'ok' }
+      }
       case 'parallel': {
         const signals = await Promise.all(node.branches.map(b => execBranchList(run, b)))
         if (run.hooks.isCancelled() || signals.some(s => s.kind === 'cancelled')) return { kind: 'cancelled' }
@@ -327,6 +392,7 @@ export async function runOrchestrator(
         top.index++
         const node = resolveNode(run.spec, ref)
         if (!node) return { kind: 'error', node: String(ref), message: 'unknown node' }
+        if (node.when !== undefined && !evalPredicate(node.when, env(run), run.hooks.readers)) continue
         if (isCompound(node)) {
           if (node.kind === 'sequence') run.stack.push({ type: 'seq', refs: node.nodes, index: 0, checkpoint: false })
           else if (node.kind === 'branch') {
@@ -343,6 +409,7 @@ export async function runOrchestrator(
           continue
         }
         const sig = await execPrimitive(run, node, typeof ref === 'string' ? ref : 'inline')
+        if (run.hooks.isCancelled()) return { kind: 'cancelled' }
         if (sig.kind === 'break') {
           // Pop up to and including the nearest loop frame; stop the flow if none.
           let found = false

@@ -105,7 +105,12 @@ A flow is a directory with two JS data modules plus optional bundle files:
 - `personas/<name>.md` — shared persona text for `personaRef: '<name>'` (tried as `.md`, `.markdown`, `.txt`).
 - `code/<name>.mjs` — bodies for `code` nodes (`{ module: './code/<name>.mjs' }`).
 
-Node kinds: `agent` / `decision` / `code` / `branch` / `sequence` / `parallel` / `map` / `loop` / `set` / `push` / `emit` / `break` / `fail`.
+Node kinds: `agent` / `decision` / `code` / `command` / `flow` / `branch` / `sequence` / `parallel` / `map` / `loop` / `set` / `push` / `emit` / `break` / `fail`.
+
+Every node accepts `when` (a predicate; false skips the node). Predicate string literals must be quoted
+(`status=='yes'`); unquoted words resolve as state paths. Leaf nodes (`agent`/`decision`/`code`/`command`/`flow`)
+also accept `optional: true`: a failure is stored as `{ error }` in the node's `store` (or the node id) and the run
+continues, exactly like `onError: continue` but without overriding an explicit node/spec `onError`.
 
 The loader resolves `personaRef` and every referenced code module, hashes each file's bytes into the run's **flow bundle**, and folds that into the resume gate: editing a persona or a code module changes `specHash`, so an old checkpoint cannot silently resume against new code.
 
@@ -196,6 +201,90 @@ Outputs / report files:
 
 - Flow-declared `outputs: ['<path template>']` are files the engine copies after the run to `outputDir/<runId>/`. Templates render with `{state, flowId, runId}`; relative paths resolve against the session workspace.
 - The recommended pattern: an agent writes the report into its own workspace (write permission is natural there), the flow declares that file as an `output`, and the engine delivers it to the stable `outputDir/<runId>/` location; the tool result's `outputs` array carries the `from → to` mapping.
+
+### Deterministic `command` nodes
+
+A `command` node runs one executable (no shell) with an argument array and stores its stdout
+in state — for deterministic steps that must live outside the flow's JS bundle (a Python helper,
+a CLI, a data script).
+
+```js
+// flow.spec.js
+ledger: {
+  kind: 'command',
+  run: 'python',
+  args: ['tools/research_ledger.py', '--load-obligations', '{state.goalId}'],
+  cwd: 'D:/proj',
+  store: 'obligations',
+  parse: 'json',
+  timeoutMs: 30000,
+  idempotencyKey: 'ledger:load:{runId}:{state.goalId}',
+}
+```
+
+- `run` is spawned directly with `args` (templates) — **no shell**; `cwd` defaults to the flow
+  directory (template; relative values resolve against it). `parse`: `json` (default; must be
+  valid JSON when `store` is set) or `text` (trimmed stdout); with no `store` the output is ignored.
+- `args`, `cwd`, `env` values and `idempotencyKey` are rendered as templates: a literal `{` or `}`
+  must be escaped as `\{` / `\}` (inline JSON scripts need this).
+- `timeoutMs` defaults to 5s (clamped by the plugin); the child is killed on timeout,
+  cancellation, or a run-budget pause. stdout/stderr are each capped at 1 MiB.
+- A non-zero exit is a node error (honors `onError`); the message includes the stderr tail.
+- **Idempotency**: resume is at-least-once, so a command with external side effects must dedupe by
+  `DSH_WORKFLOW_IDEMPOTENCY_KEY` (default `<flowId>:<runId>:<nodeId>`, override with
+  `idempotencyKey`). The child also gets `DSH_WORKFLOW_FLOW_ID`, `DSH_WORKFLOW_RUN_ID`,
+  `DSH_WORKFLOW_NODE_ID`, and `DSH_WORKFLOW_RUN_DIR`.
+- The command runs in the plugin's host process with the user's permissions (not sandboxed) — the
+  same shell-level trust as the flow's JS. Executables/scripts outside the flow are **not** hashed
+  into `specHash`; version them separately.
+
+### Subflows (`flow` nodes)
+
+A `flow` node calls another static flow (built-in name, sibling directory name, or a path relative
+to the current flow directory):
+
+```js
+// flow.spec.js
+call: {
+  kind: 'flow', flow: './child',
+  input: { n: '{state.n}' },   // child's initial state
+  store: 'childResult',        // receives the child's final state
+},
+```
+
+- `inheritState: true` starts the child with a copy of the parent state (merged with `input`) and
+  merges the child's final state back into the parent. Without it the child only sees `input`.
+- The child has its own `flow.spec.js` / `agents.js` / personas / code modules and its own agent
+  workspaces; it runs inside the parent's runId and lease. Its transcripts are written under
+  `agents/<childFlowName>/` and merged into the result's `transcripts`.
+- **Pause semantics**: child progress is not checkpointed. A pause inside a subflow pauses the
+  parent, and resume re-runs the subflow node from its start (at-least-once, like `parallel`).
+  Recursion is limited to depth 4 and direct cycles are rejected; `run`-time budgets are shared
+  with the parent.
+- Subflow definitions are resolved at execution time; only the parent flow's own specHash is
+  checked on resume.
+
+### Supervisor pattern (ledger + static flows)
+
+An unsupervised "supervisor" is a normal static flow built from the primitives above — no
+special engine node:
+
+```text
+loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
+→ subflow(research | planning | prove | ...) → recordResult(command) → progressCheck(code)
+→ loop (maxIter) until done / budget / stall → final status report (command/agent)
+```
+
+- Keep the **ledger** outside the engine (SQLite / JSON files) and expose it through `command`
+  nodes: state holds IDs and small summaries only, so checkpoints stay small and resumable.
+- Make every ledger write idempotent by `DSH_WORKFLOW_IDEMPOTENCY_KEY` (or a cycle/business key);
+  resume is at-least-once.
+- Deterministic rules (`code`: dependency/required/supersession checks, stop conditions, stall
+  counter) decide *whether* to continue; an agent decides *where* (target/action) when rules are
+  ambiguous. Use `when`/`optional` for conditional/optional steps and `subflow` for the reusable
+  static capabilities.
+- The final cycle always produces a root status report (proved/refuted/open gaps/next actions) so
+  the run returns to the original root target instead of drifting.
 
 Run directories created under the session workspace:
 
