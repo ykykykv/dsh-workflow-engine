@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.27 — 2026-12-22 (unreleased)
+
+### Fixed
+
+- Subflow isolation: each invocation now gets its own child run id (`<parentRunId>-<nodeId>`), so
+  parallel subflows of the same child flow no longer share agent workspaces or default command
+  idempotency keys; child commands receive that id as `DSH_WORKFLOW_RUN_ID` and child templates
+  can use `{parentRunId}`.
+- The orchestrator checkpoint now honors `hooks.isRunPaused()`, so a subflow (shared parent
+  budget) pauses at its next checkpoint instead of only at agent/command boundaries.
+- A decision routing failure ("no case matches ... and no default") now goes through
+  `onError`/`optional` instead of always returning a node error.
+- `when` must be a string predicate (validated at load time).
+
 ## 0.0.26 — 2026-12-21 (unreleased)
 
 ### Added

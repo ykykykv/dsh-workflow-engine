@@ -88,6 +88,7 @@ describe('validate', () => {
       return r.errors.join('; ')
     }
     expect(bad({ kind: 'loop', maxIter: 1, body: [{ kind: 'set', assign: { x: '1' } }], optional: true })).toContain('optional is only supported')
+    expect(bad({ kind: 'set', assign: { x: '1' }, when: 1 as never })).toContain('when must be a string predicate')
     expect(bad({ kind: 'flow', flow: '  ' })).toContain('flow requires a non-empty flow reference')
     expect(bad({ kind: 'flow', flow: 'child', input: [] as never })).toContain('flow.input must be an object')
     expect(bad({ kind: 'flow', flow: 'child', inheritState: 'yes' as never })).toContain('flow.inheritState must be a boolean')

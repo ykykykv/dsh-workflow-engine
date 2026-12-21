@@ -188,6 +188,40 @@ describe('orchestrator', () => {
     expect(missing.error?.message).toContain('flow nodes are not supported')
   })
 
+  it('pauses at the next checkpoint when the hook reports a run pause', async () => {
+    const spec: FlowSpec = {
+      name: 'pause-hook', state: { x: { type: 'number' } },
+      entry: 'main',
+      nodes: {
+        main: { kind: 'sequence', nodes: ['a', 'b'] },
+        a: { kind: 'set', assign: { x: '1' } },
+        b: { kind: 'set', assign: { x: '2' } },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({ isRunPaused: () => true }))
+    expect(r.stopReason).toBe('paused')
+    expect(r.state['x']).toBe(1)
+  })
+
+  it('applies onError/optional to a decision routing failure', async () => {
+    const spec: FlowSpec = {
+      name: 'decision-route-fail', state: { out: { type: 'json' }, done: { type: 'string' } },
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'decision', agent: 'worker', task: 'go', outputSchema: { type: 'object' },
+          store: 'out', routeField: 'k', cases: { x: 'next' }, optional: true,
+        },
+        next: { kind: 'set', assign: { done: 'yes' } },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runAgent: async (node) => ({ ok: true, store: (node as { store?: string }).store, value: { k: 'y' } }),
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect((r.state['out'] as { error?: string }).error).toContain('no case matches')
+  })
+
   it('rejects a code node when the runtime has no executor', async () => {
     const spec: FlowSpec = {
       name: 'no-code', state: {},

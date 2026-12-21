@@ -434,6 +434,7 @@ async function executeRun(
       env: EvalEnv,
       depth: number,
       ancestry: string[],
+      currentRunId: string,
     ): Promise<SubflowRunOutcome> => {
       if (depth >= MAX_SUBFLOW_DEPTH) {
         return { ok: false, error: `subflow depth limit (${MAX_SUBFLOW_DEPTH}) exceeded at "${node.flow}"` }
@@ -462,7 +463,8 @@ async function executeRun(
         if (ancestry.includes(child.dir)) {
           return { ok: false, error: `subflow cycle detected at "${child.spec.name}"` }
         }
-        const childRunner = new AgentRunner(ctx, child.spec.name, runId, workspaceRoot, control.parent, undefined, {
+        const childRunId = `${currentRunId}-${nodeId}`
+        const childRunner = new AgentRunner(ctx, child.spec.name, childRunId, workspaceRoot, control.parent, undefined, {
           defaultVisibility: child.spec.defaults?.visibility,
           defaultTranscript: child.spec.defaults?.transcript,
           agents: child.agents,
@@ -515,17 +517,17 @@ async function executeRun(
               : resolve(child.dir, renderTemplate(cNode.cwd, cEnv, readers))
             const args = (cNode.args ?? []).map(arg => renderTemplate(arg, cEnv, readers))
             const idempotencyKey = cNode.idempotencyKey === undefined
-              ? `${child.spec.name}:${runId}:${cNodeId}`
+              ? `${child.spec.name}:${childRunId}:${cNodeId}`
               : renderTemplate(cNode.idempotencyKey, cEnv, readers)
             const childEnv: Record<string, string | undefined> = { ...process.env }
             for (const [key, value] of Object.entries(cNode.env ?? {})) {
               childEnv[key] = renderTemplate(value, cEnv, readers)
             }
             childEnv.DSH_WORKFLOW_FLOW_ID = child.spec.name
-            childEnv.DSH_WORKFLOW_RUN_ID = runId
+            childEnv.DSH_WORKFLOW_RUN_ID = childRunId
             childEnv.DSH_WORKFLOW_NODE_ID = cNodeId
             childEnv.DSH_WORKFLOW_IDEMPOTENCY_KEY = idempotencyKey
-            childEnv.DSH_WORKFLOW_RUN_DIR = join(workspaceRoot, child.spec.name, 'runs', runId)
+            childEnv.DSH_WORKFLOW_RUN_DIR = join(workspaceRoot, child.spec.name, 'runs', childRunId)
             try {
               const result = await executeCommand(cNode, {
                 cwd,
@@ -541,7 +543,7 @@ async function executeRun(
             }
           },
           async runSubflow(cNode, cNodeId, cEnv) {
-            return await runChildFlow(cNode, cNodeId, cEnv, depth + 1, [...ancestry, child.dir])
+            return await runChildFlow(cNode, cNodeId, cEnv, depth + 1, [...ancestry, child.dir], childRunId)
           },
           emit: (event, payload) => {
             const line = `[workflow:${flowId}] subflow:${child.spec.name} ${event}${payload === undefined ? '' : ` ${JSON.stringify(payload)}`}`
@@ -564,7 +566,7 @@ async function executeRun(
         try {
           const result = await runOrchestrator(
             child.spec, child.agents, child.input, child.spec.entry, childHooks, undefined,
-            { flowId: child.spec.name, runId },
+            { flowId: child.spec.name, runId: childRunId, parentRunId: runId },
           )
           if (result.stopReason === 'paused') return { ok: false, paused: true }
           if (result.stopReason === 'cancelled') return { ok: false, cancelled: true }
@@ -659,7 +661,7 @@ async function executeRun(
         }
       },
       async runSubflow(node, nodeId, env) {
-        return await runChildFlow(node, nodeId, env, 0, [loaded.dir])
+        return await runChildFlow(node, nodeId, env, 0, [loaded.dir], runId)
       },
       emit: (event, payload) => {
         const line = `[workflow:${flowId}] ${event}${payload === undefined ? '' : ` ${JSON.stringify(payload)}`}`

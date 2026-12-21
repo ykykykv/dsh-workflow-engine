@@ -211,7 +211,10 @@ export function validateFlowSpec(
   if (spec.onError !== undefined) validateOnError(spec.onError, errors)
 
   const validateNode = (id: string, node: FlowNode): void => {
-    if (node.when !== undefined) checkPred(node.when, readers, `node ${id}.when`)
+    if (node.when !== undefined) {
+      if (typeof node.when !== 'string') errors.push(`node ${id}: when must be a string predicate`)
+      else checkPred(node.when, readers, `node ${id}.when`)
+    }
     if (node.optional !== undefined && typeof node.optional !== 'boolean') {
       errors.push(`node ${id}: optional must be a boolean`)
     }

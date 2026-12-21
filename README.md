@@ -234,6 +234,9 @@ ledger: {
   `DSH_WORKFLOW_IDEMPOTENCY_KEY` (default `<flowId>:<runId>:<nodeId>`, override with
   `idempotencyKey`). The child also gets `DSH_WORKFLOW_FLOW_ID`, `DSH_WORKFLOW_RUN_ID`,
   `DSH_WORKFLOW_NODE_ID`, and `DSH_WORKFLOW_RUN_DIR`.
+  Inside loops/maps, supply a per-iteration key (for example
+  `idempotencyKey: 'ledger:{runId}:{loopIndex}'` or `...:{item.id}`) — the default key only
+  distinguishes the node, not repeated executions.
 - The command runs in the plugin's host process with the user's permissions (not sandboxed) — the
   same shell-level trust as the flow's JS. Executables/scripts outside the flow are **not** hashed
   into `specHash`; version them separately.
@@ -257,6 +260,9 @@ call: {
 - The child has its own `flow.spec.js` / `agents.js` / personas / code modules and its own agent
   workspaces; it runs inside the parent's runId and lease. Its transcripts are written under
   `agents/<childFlowName>/` and merged into the result's `transcripts`.
+- Each invocation gets its own child run id (`<parentRunId>-<nodeId>`), so parallel subflows of
+  the same flow do not share workspaces or default idempotency keys; child commands receive that
+  id as `DSH_WORKFLOW_RUN_ID`, and templates inside the child can use `{parentRunId}`.
 - **Pause semantics**: child progress is not checkpointed. A pause inside a subflow pauses the
   parent, and resume re-runs the subflow node from its start (at-least-once, like `parallel`).
   Recursion is limited to depth 4 and direct cycles are rejected; `run`-time budgets are shared

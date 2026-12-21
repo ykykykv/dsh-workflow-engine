@@ -133,6 +133,7 @@ ledger: {
 - `timeoutMs` 默认 5s（受插件 clamp）；超时、取消或 run 预算暂停都会 kill 子进程；stdout/stderr 各上限 1 MiB。
 - 非零退出是节点错误（走 `onError`），错误消息带 stderr 尾部。
 - **幂等**：续跑是 at-least-once，有外部副作用的命令必须按 `DSH_WORKFLOW_IDEMPOTENCY_KEY` 去重（默认 `<flowId>:<runId>:<nodeId>`，可用 `idempotencyKey` 模板覆盖）。子进程还会收到 `DSH_WORKFLOW_FLOW_ID`、`DSH_WORKFLOW_RUN_ID`、`DSH_WORKFLOW_NODE_ID`、`DSH_WORKFLOW_RUN_DIR`。
+- 在 loop/map 里重复执行时，要提供按迭代区分的 key（例如 `idempotencyKey: 'ledger:{runId}:{loopIndex}'` 或 `...:{item.id}`）——默认 key 只区分节点，不区分同一节点的多次执行。
 - 命令在插件宿主进程里以当前用户权限执行（**不受沙箱约束**）——与 flow 的 JS 同级信任。flow 之外的可执行文件/脚本**不会**进入 `specHash`，需自行版本化。
 
 ### subflow（`flow` 节点）
@@ -149,6 +150,7 @@ call: {
 
 - `inheritState: true`：子流程从父 state 的副本（叠加 `input`）开始，结束后把子流程 state 合并回父；否则子流程只看到 `input`。
 - 子流程有自己的 `flow.spec.js` / `agents.js` / persona / code 模块和 agent 工作区；它运行在父流程的 runId 与租约之内，transcript 写到 `agents/<childFlowName>/` 并并入结果的 `transcripts`。
+- 每次调用有独立的子 run id（`<parentRunId>-<nodeId>`），同一子流程并行调用时不会共享工作区或默认幂等 key；子流程里的 `command` 以它为 `DSH_WORKFLOW_RUN_ID`，子流程模板可用 `{parentRunId}`。
 - **暂停语义**：子流程内部不写 checkpoint。子流程中途暂停会让父流程暂停，恢复时重跑整个 subflow 节点（at-least-once，与 `parallel` 相同）。递归深度上限 4，直接环会被拒绝；运行预算与父共享。
 - 子流程定义在运行时解析；resume 时只校验父流程自己的 specHash。
 

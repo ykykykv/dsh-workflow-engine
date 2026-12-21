@@ -167,6 +167,7 @@ export async function runOrchestrator(
       await run.hooks.checkpoint({ lastNodeId: run.lastNodeId, stack: run.stack, state: run.state })
     }
     if (run.hooks.isCancelled()) return { kind: 'cancelled' }
+    if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
     const t = run.hooks.runTimeoutMs()
     if (t > 0 && run.hooks.now() - run.startTs > t) return { kind: 'paused' }
     return null
@@ -270,7 +271,11 @@ export async function runOrchestrator(
         const key = route === undefined ? undefined : String(route)
         const target = key !== undefined && node.cases[key] !== undefined ? node.cases[key] : node.default
         if (target === undefined) {
-          return { kind: 'error', node: nodeId, message: `decision: no case matches "${key ?? 'undefined'}" and no default` }
+          return handleFailure(
+            run, node, nodeId,
+            { error: `decision: no case matches "${key ?? 'undefined'}" and no default` },
+            'decision',
+          )
         }
         const refs: (string | FlowNode)[] = Array.isArray(target) ? target : [target]
         run.stack.push({ type: 'seq', refs, index: 0, checkpoint: false })
