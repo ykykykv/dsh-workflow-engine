@@ -29,4 +29,11 @@ lib/
 /compat-oneshot/
 /compat-command/
 /compat-subflow/
+/compat-child/
 /compat-guards/
+/compat-child-pause/
+/compat-child-pause-child/
+/compat-crash/
+/compat-subflow-agent/
+/compat-subflow-parallel/
+/compat-child-agent/

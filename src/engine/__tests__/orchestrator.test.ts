@@ -584,4 +584,87 @@ describe('orchestrator', () => {
     const r2 = await runOrchestrator(spec, agents, { a: '1' }, 'main', makeHooks({ runAgent: async () => ({ ok: true, store: 'out', value: 'done' }) }), r1)
     expect(r2.stopReason).toBe('completed')
   })
+
+  it('gives inline nodes stable structural IDs and distinct invocation paths', async () => {
+    const seen: Array<{ nodeId: string; path: string; parallel: boolean }> = []
+    const spec: FlowSpec = {
+      name: 'inline-ids', state: {},
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'sequence',
+          nodes: [
+            { kind: 'flow', flow: 'a' },
+            { kind: 'flow', flow: 'b' },
+          ],
+        },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runSubflow: async (_node, nodeId, _env, invocation) => {
+        seen.push({ nodeId, path: invocation.path, parallel: invocation.parallel })
+        return { ok: true, state: {} }
+      },
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(seen.map(entry => entry.nodeId)).toEqual(['main__item0', 'main__item1'])
+    expect(new Set(seen.map(entry => entry.path)).size).toBe(2)
+  })
+
+  it('marks subflows in parallel branches with branch scopes', async () => {
+    const seen: Array<{ nodeId: string; path: string; parallel: boolean }> = []
+    const spec: FlowSpec = {
+      name: 'inline-parallel', state: {},
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'sequence',
+          nodes: [{
+            kind: 'parallel',
+            branches: [
+              [{ kind: 'flow', flow: 'a' }],
+              [{ kind: 'flow', flow: 'b' }],
+            ],
+          }],
+        },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runSubflow: async (_node, nodeId, _env, invocation) => {
+        seen.push({ nodeId, path: invocation.path, parallel: invocation.parallel })
+        return { ok: true, state: {} }
+      },
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(seen.map(entry => entry.nodeId).sort()).toEqual([
+      'main__item0__branch0__item0',
+      'main__item0__branch1__item0',
+    ])
+    expect(seen.every(entry => entry.parallel)).toBe(true)
+    expect(new Set(seen.map(entry => entry.path)).size).toBe(2)
+  })
+
+  it('keeps the inline node ID stable across loop iterations but changes the invocation path', async () => {
+    const seen: Array<{ nodeId: string; path: string }> = []
+    const spec: FlowSpec = {
+      name: 'inline-loop', state: {},
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'loop',
+          maxIter: 2,
+          body: [{ kind: 'flow', flow: 'a' }],
+        },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runSubflow: async (_node, nodeId, _env, invocation) => {
+        seen.push({ nodeId, path: invocation.path })
+        return { ok: true, state: {} }
+      },
+    }))
+    expect(r.stopReason).toBe('completed')
+    expect(seen.map(entry => entry.nodeId)).toEqual(['main__body__item0', 'main__body__item0'])
+    expect(new Set(seen.map(entry => entry.path)).size).toBe(2)
+  })
 })

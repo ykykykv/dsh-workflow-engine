@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.0.28 — 2026-12-22 (unreleased)
+
+### Added
+
+- **Content hashing of code/tool dependency graphs**: code modules and agent tool modules now hash
+  their local relative import graph recursively (static import/re-export, literal dynamic import,
+  `require`); unresolved relative imports fail the flow load. Flow-level `dependencies` and
+  command `dependencies` declare static files/folders for assets and runtime-loaded files; a
+  statically resolvable local `run` file is hashed automatically. Interpreter names, `cwd`
+  contents and undeclared external scripts are not hashed.
+- **Recursive subflow hashing**: parent `specHash` includes each reachable child flow's semantic
+  spec/agents and bundle (including nested subflows and their dependencies). Missing/invalid child
+  flows fail parent load; changing a child definition blocks resume unless `resumeStrict=true`.
+- **Independent child runs**: subflow invocations are real child runs with their own checkpoint,
+  lease, workspace, transcripts and outputs. Parent `run.json` maps stable invocation paths to
+  generations/history; normal resume continues the child, parallel branch re-execution starts a
+  new generation, and old generations stay as history. Child runs share the parent budget; their
+  own `defaults.runTimeoutMs` is ignored. Child runs are internal and reject direct `resumeRunId`;
+  `takeover` propagates to their leases.
+- **Run metadata/summaries**: `runs/<runId>/run.json` records lifecycle status, attempt, parent/child
+  linkage and child mappings; `<flow>/summaries/<runId>.json` retains a small terminal result
+  summary (64 KiB cap with truncation/digest), outputs, children and error.
+- **Per-attempt transcripts**: files live under `agents/attempt-<N>/`; result keys are
+  `attempt-<N>/<agent>` and child keys are `childFlow@childRunId/attempt-<N>/<agent>`. Parent
+  results also expose a flattened `children` list of current descendants.
+- **Structural IDs for inline nodes**: runtime-generated stable node IDs (from the frame scope and
+  slot) and invocation paths replace the shared `inline` node id; checkpoints carry frame scopes
+  and old checkpoints without scope retain the legacy fallback.
+- **Lease configuration**: plugin `leaseTtlMs`/`leaseHeartbeatMs` (defaults 30s/5s) and test env
+  overrides `DSH_WORKFLOW_LEASE_TTL_MS`/`DSH_WORKFLOW_LEASE_HEARTBEAT_MS`.
+- **Manual cleanup**: `scripts/prune-runs.mjs` with dry-run default, union retention (newest N or
+  keep-days), paused/live-lease protection, parent-grouped child cleanup, terminal workspace/stale
+  lease cleanup, independent summary pruning; never touches outputs or DSH sessions.
+- **Verification**: 19 unit-test files / 173 tests; 20 compatibility probes on dsh 0.2.1-rc.2 and
+  0.3.0-rc.1; 2 cross-process probes covering graceful pause/restart/resume and crash/takeover
+  with short lease TTL. README/README.zh merged and corrected known limitations, added metadata,
+  cleanup, hashing and supervisor tick/ledger contracts.
+
+### Changed / breaking
+
+- Transcript result keys now include the attempt prefix (`attempt-1/<agent>`); old keys were
+  `<agent>`. Existing consumers and probes must update.
+- Flows with subflow nodes get a new `specHash` (child definitions are now included); existing
+  checkpoints require `resumeStrict` or a new run.
+- Child run IDs now include a generation (`<parentRunId>-<hash>-gN`); subflow child runs cannot be
+  resumed directly.
+- `summary.json` (outside run dirs) and `run.json` (inside run dirs) are new artifacts.
+
 ## 0.0.27 — 2026-12-22 (unreleased)
 
 ### Fixed

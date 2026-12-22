@@ -240,4 +240,103 @@ describe('loader', () => {
     const second = await loadFlow({ flow: dir })
     expect(hashSpec(second.spec, second.agents, second.bundle)).not.toBe(before)
   })
+
+  it('hashes transitive local imports of code modules and fails unresolved imports', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-imports-'))
+    const dir = join(parent, 'flow')
+    mkdirSync(join(dir, 'code'), { recursive: true })
+    writeFileSync(join(dir, 'agents.js'), AGENTS)
+    writeFileSync(join(dir, 'code', 'step.mjs'), "import { value } from './helper.mjs'\nexport default () => ({ value })")
+    writeFileSync(join(dir, 'code', 'helper.mjs'), 'export const value = 1')
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-imports', state: {}, entry: 'main',
+      nodes: { main: { kind: 'code', run: { module: './code/step.mjs' } } },
+    }`)
+    const first = await loadFlow({ flow: dir })
+    expect(first.bundle.map(entry => entry.file)).toEqual(expect.arrayContaining(['code/step.mjs', 'code/helper.mjs']))
+    const before = hashSpec(first.spec, first.agents, first.bundle)
+    writeFileSync(join(dir, 'code', 'helper.mjs'), 'export const value = 2')
+    const second = await loadFlow({ flow: dir })
+    expect(hashSpec(second.spec, second.agents, second.bundle)).not.toBe(before)
+
+    writeFileSync(join(dir, 'code', 'step.mjs'), "import './missing.mjs'\nexport default () => ({})")
+    await expect(loadFlow({ flow: dir })).rejects.toThrow(/could not be resolved/)
+  })
+
+  it('hashes explicit flow/command dependencies and a local run file', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-deps-'))
+    const dir = join(parent, 'flow')
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    mkdirSync(join(dir, 'lib', 'nested'), { recursive: true })
+    mkdirSync(join(dir, 'tools'), { recursive: true })
+    writeFileSync(join(dir, 'agents.js'), AGENTS)
+    writeFileSync(join(dir, 'assets', 'data.txt'), 'v1')
+    writeFileSync(join(dir, 'lib', 'a.py'), 'x = 1')
+    writeFileSync(join(dir, 'lib', 'nested', 'b.py'), 'y = 1')
+    writeFileSync(join(dir, 'tools', 'script.py'), 'print(1)')
+    writeFileSync(join(dir, 'tools', 'run.py'), 'print(2)')
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-deps', state: {}, entry: 'main',
+      dependencies: ['./assets/data.txt', './lib'],
+      nodes: {
+        script: { kind: 'command', run: 'python', args: ['./tools/script.py'], dependencies: ['./tools/script.py'] },
+        local: { kind: 'command', run: './tools/run.py' },
+        main: { kind: 'sequence', nodes: ['script', 'local'] },
+      },
+    }`)
+    const loaded = await loadFlow({ flow: dir })
+    const files = loaded.bundle.map(entry => entry.file)
+    expect(files).toEqual(expect.arrayContaining([
+      'assets/data.txt', 'lib/a.py', 'lib/nested/b.py', 'tools/script.py', 'tools/run.py',
+    ]))
+    expect(files).not.toContain('python')
+  })
+
+  it('recursively hashes semantic subflow definitions without validating child input', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-subflow-hash-'))
+    const dir = join(parent, 'parent')
+    const child = join(dir, 'child')
+    mkdirSync(join(child, 'code'), { recursive: true })
+    writeFileSync(join(dir, 'agents.js'), AGENTS)
+    writeFileSync(join(child, 'agents.js'), AGENTS)
+    writeFileSync(join(child, 'code', 'helper.mjs'), 'export const value = 1')
+    writeFileSync(join(child, 'code', 'work.mjs'), "import { value } from './helper.mjs'\nexport default () => ({ value })")
+    writeFileSync(join(child, 'flow.spec.js'), `export default {
+      name: 'tmp-child', state: { requiredName: { type: 'string', required: true } }, entry: 'main',
+      nodes: { main: { kind: 'code', run: { module: './code/work.mjs' } } },
+    }`)
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-parent', state: { out: { type: 'json' } }, entry: 'main',
+      nodes: { main: { kind: 'flow', flow: './child', store: 'out' } },
+    }`)
+    const first = await loadFlow({ flow: dir })
+    expect(first.bundle.map(entry => entry.file)).toContain('subflow:./child')
+    const before = hashSpec(first.spec, first.agents, first.bundle)
+    writeFileSync(join(child, 'code', 'helper.mjs'), 'export const value = 2')
+    const second = await loadFlow({ flow: dir })
+    expect(hashSpec(second.spec, second.agents, second.bundle)).not.toBe(before)
+  })
+
+  it('rejects a missing child flow and a subflow cycle at parent load', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-subflow-missing-'))
+    const dir = join(parent, 'parent')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'agents.js'), AGENTS)
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-parent-missing', state: {}, entry: 'main',
+      nodes: { main: { kind: 'flow', flow: './ghost' } },
+    }`)
+    await expect(loadFlow({ flow: dir })).rejects.toThrow(/flow not found/)
+
+    const cyc = mkdtempSync(join(tmpdir(), 'wfe-subflow-cycle-'))
+    const a = join(cyc, 'a')
+    const b = join(cyc, 'b')
+    mkdirSync(a)
+    mkdirSync(b)
+    writeFileSync(join(a, 'agents.js'), AGENTS)
+    writeFileSync(join(b, 'agents.js'), AGENTS)
+    writeFileSync(join(a, 'flow.spec.js'), `export default { name: 'tmp-a', state: {}, entry: 'main', nodes: { main: { kind: 'flow', flow: '../b' } } }`)
+    writeFileSync(join(b, 'flow.spec.js'), `export default { name: 'tmp-b', state: {}, entry: 'main', nodes: { main: { kind: 'flow', flow: '../a' } } }`)
+    await expect(loadFlow({ flow: a })).rejects.toThrow(/subflow cycle/)
+  })
 })

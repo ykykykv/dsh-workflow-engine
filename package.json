@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-workflow-engine",
-  "version": "0.0.27",
+  "version": "0.0.28",
   "description": "Declarative multi-agent workflow engine: flow spec + agent config, checkpoint/pause-resume, per-agent memory, materialization",
   "private": true,
   "type": "module",
@@ -18,6 +18,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "vitest run tests src/engine/__tests__",
     "check": "npm run typecheck && npm run typecheck:dsh && npm test && npm run build",
+    "prune-runs": "node scripts/prune-runs.mjs",
     "prepack": "npm run build",
     "prepare": "npm run build"
   },
@@ -52,6 +53,7 @@
   "files": [
     "lib",
     "src",
+    "scripts",
     "cordis.patch.yml",
     "examples"
   ],

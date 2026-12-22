@@ -168,6 +168,7 @@ export function validateFlowSpec(
   agents: Record<string, AgentConfig>,
   input: unknown,
   readers: ReaderRegistry,
+  validateInput = true,
 ): ValidationResult {
   const errors: string[] = []
   if (spec === null || typeof spec !== 'object') return { ok: false, errors: ['spec: expected an object'] }
@@ -177,13 +178,17 @@ export function validateFlowSpec(
     if (idErr !== null) errors.push(`spec: ${idErr}`)
   }
   if (typeof spec.entry !== 'string' || spec.entry === '') errors.push('spec: missing entry')
+  if (spec.dependencies !== undefined
+    && (!Array.isArray(spec.dependencies) || !spec.dependencies.every(dep => typeof dep === 'string' && dep !== ''))) {
+    errors.push('spec.dependencies must be an array of non-empty paths')
+  }
 
   // state shape
   if (spec.state === null || typeof spec.state !== 'object') {
     errors.push('spec: state must be an object')
   } else {
     for (const [k, f] of Object.entries(spec.state)) validateStateField(k, f, errors)
-    validateInputAgainstShape(input, spec.state, errors)
+    if (validateInput) validateInputAgainstShape(input, spec.state, errors)
   }
 
   if (spec.nodes === null || typeof spec.nodes !== 'object') {
@@ -308,6 +313,10 @@ export function validateFlowSpec(
         }
         if (node.idempotencyKey !== undefined && (typeof node.idempotencyKey !== 'string' || node.idempotencyKey === '')) {
           errors.push(`node ${id}: command.idempotencyKey must be a non-empty string`)
+        }
+        if (node.dependencies !== undefined
+          && (!Array.isArray(node.dependencies) || !node.dependencies.every(dep => typeof dep === 'string' && dep !== ''))) {
+          errors.push(`node ${id}: command.dependencies must be an array of non-empty paths`)
         }
         if (node.onError !== undefined) validateOnError(node.onError, errors)
         break

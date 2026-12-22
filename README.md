@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.18
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.18
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.28
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.28
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.18.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.28.tgz
 ```
 
 Verify the row is composed:
@@ -93,8 +93,26 @@ Result shape (foreground):
 
 - **Budget is mandatory**: a background run without a positive `runTimeoutMs` is rejected — an unbounded run nobody watches would burn tokens.
 - **`paused` settles the job as `failed`** with a `paused: … (runId=…)` detail, because the job vocabulary has no `paused`. Pass `autoResume: N` (≤ 3) to let the job resume itself up to N times before settling.
-- **One writer per run**: each run holds `runs/<runId>/lease.json` (5s heartbeat, 30s TTL). A concurrent manual resume is rejected while a background job owns the run, and a lease left by a crashed process needs `takeover: true`.
+- **One writer per run**: each run holds `runs/<runId>/lease.json` (heartbeat/TTL configurable, defaults 5s/30s). A concurrent manual resume is rejected while a background job owns the run, and a lease left by a crashed process needs `takeover: true`.
 - Foreground calls are unchanged: without `background`, the turn still waits for the run.
+
+### Plugin configuration
+
+`apply(ctx, config)` accepts:
+
+| field | default | meaning |
+|---|---|---|
+| `defaultTimeoutMs` | `120000` | default per-agent/code/command timeout |
+| `maxTimeoutMs` | `600000` | upper clamp for per-node timeouts |
+| `runTimeoutMs` | `0` | default run budget (`0` = no budget; required positive for background) |
+| `maxResultChars` | `20000` | truncation cap for the `run_workflow` tool result |
+| `defaultExample` | `guess-number` | flow used when `flow` is omitted |
+| `leaseTtlMs` | `30000` | run-lease lifetime |
+| `leaseHeartbeatMs` | `5000` | run-lease heartbeat interval; must be smaller than `leaseTtlMs` |
+
+For cross-process tests, `DSH_WORKFLOW_LEASE_TTL_MS` and
+`DSH_WORKFLOW_LEASE_HEARTBEAT_MS` override the two lease values (environment >
+plugin config > defaults). They apply to parent and child runs.
 
 ## Authoring a flow
 
@@ -112,7 +130,7 @@ Every node accepts `when` (a predicate; false skips the node). Predicate string 
 also accept `optional: true`: a failure is stored as `{ error }` in the node's `store` (or the node id) and the run
 continues, exactly like `onError: continue` but without overriding an explicit node/spec `onError`.
 
-The loader resolves `personaRef` and every referenced code module, hashes each file's bytes into the run's **flow bundle**, and folds that into the resume gate: editing a persona or a code module changes `specHash`, so an old checkpoint cannot silently resume against new code.
+The loader resolves `personaRef`, every referenced code/tool module and its local import graph, explicit flow/command `dependencies`, and each statically reachable subflow's semantic hash into the run's **flow bundle** and folds that into the resume gate. Editing a persona, a code module, a declared dependency, or a subflow definition changes `specHash`, so an old checkpoint cannot silently resume against new code. Inline code bodies and `flow.spec.js`/`agents.js` formatting are part of the semantic spec/agents objects, not a separate raw-file hash.
 
 ### Keeping member sessions out of the sidebar
 
@@ -128,9 +146,10 @@ without any flow changes:
   row — there is no per-session "don't persist" switch.
 - `transcript?: 'none' | 'run'` (flow-level `defaults.transcript`; **plugin default `run`**) —
   `run` writes a JSONL copy (header line + every event) to
-  `runs/<runId>/agents/<agentId>.jsonl` before the session is disposed, and lists the paths in
-  the run result's `transcripts` map. Repeated calls of one agent get their own files (`<agentId>-2.jsonl`,
-  …) and keys (`<agentId>#2`, …) so nothing is overwritten. This is the durable, run-scoped audit
+  `runs/<runId>/agents/attempt-<N>/<agentId>.jsonl` before the session is disposed, and lists the
+  paths in the run result's `transcripts` map. Repeated calls of one agent within an attempt get
+  their own files (`<agentId>-2.jsonl`, …) and keys (`attempt-<N>/<agentId>#2`, …); a resumed run
+  uses a new attempt directory, so nothing is overwritten. This is the durable, run-scoped audit
   copy (inside the session workspace, i.e. usually the repo running the flow).
 
 Resume semantics are **at-least-once**: a node interrupted by a pause or crash may run again, so
@@ -180,6 +199,7 @@ Contract:
 - Bodies must be **pure**: a resume replays every code node, so I/O would run twice. `timeoutMs` (default 5s) is cooperative — it applies to async bodies and is checked at await boundaries.
 - Code bodies are trusted code running in the host process, exactly like `flow.spec.js` itself (shell-level trust); they cannot reach `ctx` or start agents.
 - Inline bodies (`run: 'return …'`) are convenient for one-liners; anything longer should be a module so it can be tested and reviewed.
+- **Dependency hashing**: the resume gate hashes the code/tool entry module plus local relative imports recursively (static `import`/`re-export`, literal dynamic `import`, `require`; the scanner is intentionally lightweight). Bare package imports are not walked. Files read dynamically or otherwise not visible as imports must be listed in the flow-level `dependencies` array (static paths relative to the flow directory or absolute; files or directories). Missing relative imports or declared dependencies fail the flow load. Comment/format-only edits to `flow.spec.js`/`agents.js` do not change the semantic hash; their resolved objects do.
 
 Per-agent tools & skills (loaded from absolute file/folder paths):
 
@@ -237,9 +257,16 @@ ledger: {
   Inside loops/maps, supply a per-iteration key (for example
   `idempotencyKey: 'ledger:{runId}:{loopIndex}'` or `...:{item.id}`) — the default key only
   distinguishes the node, not repeated executions.
+- **Dependency hashing**: declare local script/module files or folders in `dependencies:
+  ['./tools/ledger.py', './tools/lib']` on the command node (static paths, no templates; relative
+  to the flow directory or absolute). Missing declared paths fail the flow load, and the declared
+  contents participate in `specHash`. A local `run` file is auto-hashed when it resolves statically
+  (an absolute/path-like `run` with a static/omitted `cwd`); bare interpreter names (`python`,
+  `node`) and `cwd` contents are not hashed. Python/Node imports inside scripts are not traced —
+  list them in `dependencies` or a directory. Flow-level `dependencies` is also available for
+  code/tool assets.
 - The command runs in the plugin's host process with the user's permissions (not sandboxed) — the
-  same shell-level trust as the flow's JS. Executables/scripts outside the flow are **not** hashed
-  into `specHash`; version them separately.
+  same shell-level trust as the flow's JS. Undeclared external scripts are not in `specHash`.
 
 ### Subflows (`flow` nodes)
 
@@ -257,18 +284,27 @@ call: {
 
 - `inheritState: true` starts the child with a copy of the parent state (merged with `input`) and
   merges the child's final state back into the parent. Without it the child only sees `input`.
-- The child has its own `flow.spec.js` / `agents.js` / personas / code modules and its own agent
-  workspaces; it runs inside the parent's runId and lease. Its transcripts are written under
-  `agents/<childFlowName>/` and merged into the result's `transcripts`.
-- Each invocation gets its own child run id (`<parentRunId>-<nodeId>`), so parallel subflows of
-  the same flow do not share workspaces or default idempotency keys; child commands receive that
-  id as `DSH_WORKFLOW_RUN_ID`, and templates inside the child can use `{parentRunId}`.
-- **Pause semantics**: child progress is not checkpointed. A pause inside a subflow pauses the
-  parent, and resume re-runs the subflow node from its start (at-least-once, like `parallel`).
-  Recursion is limited to depth 4 and direct cycles are rejected; `run`-time budgets are shared
-  with the parent.
-- Subflow definitions are resolved at execution time; only the parent flow's own specHash is
-  checked on resume.
+- A subflow is an **independent child run**: it has its own runId, checkpoint, lease, agent
+  workspaces, transcripts and outputs, while running under the parent's budget. Child
+  `defaults.runTimeoutMs` is ignored; a parent budget pause pauses the child and parent, and
+  parent resume continues the same child run from its checkpoint. Recursion is limited to depth 4,
+  and direct cycles are rejected at load.
+- Each invocation has a parent mapping keyed by a stable execution path (call-site / loop / map /
+  parallel branch) and a generation (`gN`) for restart history. Normal parent resume resumes the
+  current child run (or reuses a completed child's state); a subflow inside a `parallel` branch
+  restarts as a new generation on each branch re-execution, and old generations stay as history
+  in the parent's `run.json`. Child runs are **internal**: `run_workflow({ resumeRunId: childId })`
+  is rejected; resume the parent instead. `takeover` propagates to expired child leases.
+- Child transcripts live under `<workspace>/<childFlow>/runs/<childRunId>/agents/attempt-<N>/...`,
+  and child outputs are collected under `<workspace>/<childFlow>/output/<childRunId>/` (the parent
+  `outputDir` does not apply to children). The parent result's `transcripts` aggregates all
+  current descendants with keys like `childFlow@childRunId/attempt-1/agent`; top-level `children`
+  is a flattened list of current descendant runs (parentFlow/parentRunId, flow, runId, stopReason,
+  outputs, direct transcripts, error). Historical generations are in `run.json`, not the result.
+- The parent's `specHash` recursively includes each reachable subflow's semantic spec/agents plus
+  its bundle (including nested subflows and declared dependencies). Missing/invalid children fail
+  the parent load; a changed child definition blocks resume unless `resumeStrict=true`. The
+  `flow` reference must remain a static string (not a template).
 
 ### Supervisor pattern (ledger + static flows)
 
@@ -292,44 +328,111 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - The final cycle always produces a root status report (proved/refuted/open gaps/next actions) so
   the run returns to the original root target instead of drifting.
 
+### Supervisor tick / ledger contract
+
+For unattended operation, run the supervisor as **bounded ticks** rather than a long-lived flow:
+
+1. an external scheduler (a small Node dispatcher in the host environment, invoked while the DSH
+   session is available) reads the SQLite ledger in a transaction;
+2. if the ledger has a current/paused run, it calls `run_workflow` with that run's `resumeRunId`
+   (and `takeover: true` once its lease is stale); otherwise it starts a new tick run;
+3. the tick flow records the active run id/status in the ledger and performs one bounded cycle;
+   next tick resumes it if it returned `paused` (use `autoResume: 0`; the ledger is the driver);
+4. a claim/lock row or SQLite transaction prevents two ticks/supervisors from clobbering each
+   other. The engine's run lease is only per run and does **not** lock the ledger.
+
+SQLite writes in command nodes should be short `BEGIN IMMEDIATE`/WAL transactions with
+`busy_timeout`, keyed by `DSH_WORKFLOW_IDEMPOTENCY_KEY` (or a cycle/business key); do not hold a
+DB lock across model calls. This remains safe when multiple runs (and later multiple supervisors)
+write the same DB. Different SQLite files are independent; cross-database coordination is outside
+the engine. Background jobs remain tied to the DSH process — the next tick after a restart is the
+recovery mechanism.
+
 Run directories created under the session workspace:
 
 ```
 <workspace>/<flowId>/agent/<agentId>/agent.cordis.yml     # materialized reference snapshot
-<workspace>/<flowId>/runs/<runId>/workspace/<agentId>/    # per-agent run-isolated cwd
-<workspace>/<flowId>/runs/<runId>/checkpoint.json         # per-node checkpoint
+<workspace>/<flowId>/runs/<runId>/run.json                 # lifecycle status/metadata (attempt, child mapping)
+<workspace>/<flowId>/runs/<runId>/checkpoint.json          # per-node checkpoint
+<workspace>/<flowId>/runs/<runId>/agents/attempt-<N>/...   # per-attempt transcripts
+<workspace>/<flowId>/runs/<runId>/workspace/<agentId>/     # per-agent run-isolated cwd
 <workspace>/<flowId>/output/<runId>/                      # collected outputs (outputDir default)
+<workspace>/<flowId>/summaries/<runId>.json               # small terminal result summary
 ```
+
+### Run metadata, transcripts and cleanup
+
+- `run.json` is written at run start and on every pause/resume/terminal transition. It records
+  `status`, `attempt`, timestamps, parent/child linkage, the child-run invocation/generation
+  mapping, transcript manifest, outputs and error. Resume/scheduling use it; it stays inside the
+  run directory.
+- `summary.json` lives in `<flow>/summaries/<runId>.json` so it survives checkpoint/run-directory
+  cleanup. It is written for terminal outcomes and contains a small `result` (results over 64 KiB
+  are stored with `resultTruncated`, top-level keys and a SHA-256 digest), outputs, children and
+  error. Paused runs only have `run.json`.
+- Transcripts are per attempt: `agents/attempt-<N>/<agent>.jsonl` (repeated calls in one attempt
+  use `<agent>-2.jsonl`, ...). Result keys are `attempt-<N>/<agent>` (or `...#2`); child keys are
+  `childFlow@childRunId/attempt-<N>/<agent>`. Old attempts are never overwritten.
+- Recommended defaults: terminal runs are kept while they are among the newest 20 of their
+  top-level flow **or** younger than 30 days (union); paused/running runs and live leases are never
+  touched; child runs follow their parent group. Terminal workspaces and stale leases are
+  temporary. `summary` follows the same default retention but is pruned independently.
+- Manual cleanup (default dry-run):
+
+```sh
+node scripts/prune-runs.mjs --workspace <workspace> [--flow <name>] \
+  --keep-days 30 --keep-runs 20 --apply
+```
+
+  It never deletes output files, custom `outputDir`s, or DSH session records. Runs without
+  `run.json` are skipped. DSH has no session-delete API in 0.2.x/0.3.0; hidden member session
+  records and projection caches remain user-managed.
 
 ## Consumer verification (release gate)
 
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.18.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.28.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"
+
+# compatibility probes (compat-audit/ is local, not shipped in the tarball):
+node compat-audit/run-probes.mjs
+node compat-audit/run-cross-process.mjs   # separate processes; crash/takeover uses short lease TTL
 ```
 
 `npm run typecheck:dsh` type-checks the sources against the seam packages of the **deployed** dsh
-installation (`$DSH_SEAMS_DIR`, default `~/.dsh/profiles/node_modules/@deepseek-ai`), which is the
-drift detector for dsh upgrades — run it after bumping the dsh version.
+installation. Resolution order: `$DSH_SEAMS_DIR`, then the global `dsh` install
+(`npm root -g` → `<dsh>/node_modules/@deepseek-ai`), then
+`~/.dsh/profiles/node_modules/@deepseek-ai`. It is the drift detector for dsh upgrades — run it
+after bumping the dsh version.
 
 ## Known limitations
 
-- Member-session navigation in the built-in workflow-run UI is limited: spawned agents are top-level sessions, not `subagent` origin, so the run/phase/member **status tree** renders but per-member "open child session" may not navigate.
+### Execution model
+
+- Resume is **at-least-once**: a node interrupted by pause/crash may re-run, so `code` nodes must be pure and `command` nodes with external side effects must dedupe by `DSH_WORKFLOW_IDEMPOTENCY_KEY`.
+- A crashed `parallel` re-runs as a whole on resume (session-mode agents gain extra turns).
 - A foreground `run_workflow` holds the parent turn (segmented by `runTimeoutMs` pause/resume); use `background: true` to move it to a job. Background job lifetime is the process lifetime — a restart keeps the checkpoint, and `resumeRunId` continues manually.
 - `autoResume` is bounded to 3 and needs a positive budget; there is no unbounded self-driving loop.
-- A crashed `parallel` re-runs as a whole on resume (session-mode agents gain extra turns).
 - A changed spec blocks resume unless `resumeStrict=true` (reproducibility gate).
 - Resume restores the workflow state/stack **and** session-mode agents' conversation memory (their persisted sessions are resumed; a missing session falls back to a fresh create).
+- A subflow inside a `parallel` branch follows the parallel re-run rule: after a parent pause the branch restarts and the subflow gets a new child generation; old generations remain as history.
+- Subflow resume mapping and generations are internal: child runs cannot be resumed directly, and a child run's checkpoint only makes progress when its parent resumes.
+
+### Artifacts, sessions and platform
+
+- Hidden member sessions are marked `origin: 'subagent'` and stay out of the sidebar, but they are not openable from the Web UI directly (use the run's `transcripts` files). Session records are still persisted on disk; DSH 0.2.x/0.3.0 expose no delete API. A `discard` retention mode is not implemented.
+- Run directories and summaries are not cleaned automatically; use the manual dry-run-first `scripts/prune-runs.mjs` (see above). DSH session records are never touched by it.
+- Hashing is deliberately static: code/tool transitive imports use a lightweight scanner (relative static/require/literal dynamic imports; no package internals), command scripts need explicit `dependencies` for their imports, and child flow hashes are semantic (raw formatting/comments of data modules are not hashed). Flows with subflows created before 0.0.28 will have a changed `specHash` and require `resumeStrict` or a fresh run.
 - Materialized `agent.cordis.yml` files are configuration reference snapshots (model route / memory / tool selection are engine-owned) — not standalone runnable presets.
 - Windows: the shipped examples use pure LLM reasoning; flows that use shell tools inherit the platform's bash/pwsh platform branching via the mounted preset.
 
 ## Compatibility
 
-- Verified against dsh **0.2.1-rc.2** (seam packages `@deepseek-ai/dsh-{agent,llm,session,tools,skill-filesystem}`); the manifest declares `engines.dsh: "^0.2.0 || ^0.2.1-rc.2"` and the same range on its optional seam peers, so dsh's install-time compatibility gate rejects a mismatched runtime instead of failing later.
+- Verified against dsh **0.2.1-rc.2** and **0.3.0-rc.1** (seam packages `@deepseek-ai/dsh-{agent,llm,session,tools,skill-filesystem}`); the manifest declares `engines.dsh: "^0.2.0 || ^0.2.1-rc.2 || ^0.3.0-rc.1"` and the same range on its optional seam peers, so dsh's install-time compatibility gate rejects a mismatched runtime instead of failing later.
 - Prerelease note: `^0.2.0` alone does **not** match `0.2.1-rc.2` (semver excludes prereleases unless the comparator carries the same version tuple), hence the `^0.2.1-rc.2` alternative. A hard-pinned install can be waived per exact version with `dsh plugin allow-version`.
 - Setup receives the agent as its second argument; `agentCtx.agent` remains a 0.1.x fallback. The child session records `agentPreset` and `parentSession` from the parent, and the parent's composed preset is resolved via `agentPresets.composedPreset()` before falling back to `session.header.agentPreset`.
 - Delegation parity: member sessions get `sandbox/mode` (from `AgentConfig.sandbox`, else the parent's explicit override) and `approval/policy: 'never'`, both with `source: 'delegation'` — a background member never blocks on an interactive approval prompt.
@@ -350,10 +453,3 @@ npm run check          # typecheck + vitest + build
 ## Model Experience
 
 The `run_workflow` tool adds one fixed schema to the tool catalog. Run results are truncated (`maxResultChars`, default 20000) with full results retained in the run state/checkpoint. Monitoring appends `tool-workflow/*` session events.
-
-## Known Limitations and Deferred Work
-
-- Background-job / async-start mode for long workflows.
-- Cross-run persistent agent memory (workspaces are run-isolated by design).
-- Resume of session-mode agents across a process restart (currently within-process via live agents; cross-process needs `ctx.agents.resume` wiring).
-- Hub registration pending first release.

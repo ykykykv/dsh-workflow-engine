@@ -164,6 +164,8 @@ export interface CommandNode extends NodeGuards {
   timeoutMs?: number
   /** Template for the idempotency key (default `<flowId>:<runId>:<nodeId>`). */
   idempotencyKey?: string
+  /** Static files/folders (relative to the flow dir, or absolute) hashed into the flow bundle. */
+  dependencies?: string[]
   onError?: OnErrorPolicy
 }
 
@@ -202,6 +204,8 @@ export type FlowNode =
 export interface FlowSpec {
   name: string
   description?: string
+  /** Explicit local dependencies hashed into the flow bundle (code/tool asset fallback). */
+  dependencies?: string[]
   state: StateShape
   defaults?: {
     timeoutMs?: number
@@ -271,13 +275,15 @@ export interface EngineConfig {
   runTimeoutMs?: number
   defaultExample?: string
   maxResultChars?: number
+  leaseTtlMs?: number
+  leaseHeartbeatMs?: number
 }
 
 /** Execution stack frame (serializable for checkpoint/resume). */
 export type Frame =
-  | { type: 'seq'; refs: (string | FlowNode)[]; index: number; checkpoint: boolean }
-  | { type: 'loop'; body: (string | FlowNode)[]; iter: number; maxIter: number; until?: string }
-  | { type: 'map'; items: unknown[]; index: number; as: string; forEach: (string | FlowNode)[] }
+  | { type: 'seq'; refs: (string | FlowNode)[]; index: number; checkpoint: boolean; scope?: string }
+  | { type: 'loop'; body: (string | FlowNode)[]; iter: number; maxIter: number; until?: string; scope?: string }
+  | { type: 'map'; items: unknown[]; index: number; as: string; forEach: (string | FlowNode)[]; scope?: string }
 
 /** Checkpoint payload persisted after each node / loop round. */
 export interface Checkpoint {
@@ -306,6 +312,19 @@ export interface RunWorkflowResult {
   checkpointPath?: string
   /** Per-agent transcript copies written under `runs/<runId>/agents/` (agentId → path). */
   transcripts?: Record<string, string>
+  /** Current descendant child runs (flattened, all depths). */
+  children?: RunChildSummary[]
+}
+
+export interface RunChildSummary {
+  parentFlow: string
+  parentRunId: string
+  flow: string
+  runId: string
+  stopReason: StopReason
+  outputs?: { from: string; to: string }[]
+  transcripts?: Record<string, string>
+  error?: { node: string; message: string; checkpointPath?: string }
 }
 
 /** Immediate result of a `background: true` call. */

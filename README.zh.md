@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.19
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.19
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.28
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.28
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.19.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.28.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -55,20 +55,24 @@ run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导
 
 - **必须给预算**：没有正 `runTimeoutMs` 的后台 run 会被拒绝（无人看管的无界运行会烧 token）。
 - **`paused` 结算为 job 的 `failed`**，detail 形如 `paused: … (runId=…)`——job 词汇里没有 paused。需要自动接续就传 `autoResume`（≤3）。
-- **一个 run 只有一个写者**：每次运行持有 `runs/<runId>/lease.json`（5s 心跳 / 30s TTL）。后台 job 持有期间手动 `resumeRunId` 会被明确拒绝；崩溃留下的过期租约需要 `takeover: true`。
+- **一个 run 只有一个写者**：每次运行持有 `runs/<runId>/lease.json`（心跳/TTL 可配置，默认 5s/30s）。后台 job 持有期间手动 `resumeRunId` 会被明确拒绝；崩溃留下的过期租约需要 `takeover: true`。
+
+### 插件配置
+
+`apply(ctx, config)` 支持：`defaultTimeoutMs`（默认 120000）、`maxTimeoutMs`（600000）、`runTimeoutMs`（0）、`maxResultChars`（20000）、`defaultExample`（guess-number）、`leaseTtlMs`（30000）、`leaseHeartbeatMs`（5000，必须小于 `leaseTtlMs`）。跨进程测试可用环境变量 `DSH_WORKFLOW_LEASE_TTL_MS` / `DSH_WORKFLOW_LEASE_HEARTBEAT_MS` 覆盖租约配置（优先级：环境变量 > 插件配置 > 默认值），父 run 与 child run 共用。
 
 ## 编写 flow
 
 每个 flow 是一个目录，含 `agents.js`、`flow.spec.js` 两个 JS 数据模块，以及可选的 bundle 文件：`personas/<name>.md`（供 `personaRef` 引用）与 `code/<name>.mjs`（供 code 节点引用）。节点：`agent/decision/code/command/flow/branch/sequence/parallel/map/loop/set/push/emit/break/fail`。所有节点都支持 `when`（谓词为 false 则跳过该节点；谓词里的字符串字面量必须加引号，如 `status=='yes'`，不带引号的词按 state 路径解析）；叶子节点（`agent`/`decision`/`code`/`command`/`flow`）支持 `optional: true`（失败时把 `{ error }` 写进节点的 `store` 或节点 id 并继续，效果类似 `onError: continue`，但不会覆盖节点/flow 显式声明的 `onError`）。模板只做取值（支持 `{flowId}`/`{runId}`/裸路径 `{splitResult.tasks}`），逻辑放谓词（`branch.if`、`loop.until`）。每个 `loop` 必须带 `maxIter`（`break` 须位于循环内，引擎校验）；`fail` 节点令运行以 `stopReason:'failed'` 结束。`decision` 节点可用 `routeField` 指定结构化输出中用于路由的字段，按 `cases`（键为字段值的字符串）跳转，`default` 兜底。spec 级 `defaults: { timeoutMs, runTimeoutMs }` 可覆盖插件配置的默认超时；spec 的 `timeoutMs` 被 clamp 到 `[defaultTimeoutMs, maxTimeoutMs]`（config），可调高、不可低于全局下限。续跑（resumeRunId）会恢复流程 state/stack **并恢复** session-mode agent 的会话记忆（其持久化会话被 resume；缺失则回退新建）。`runTimeoutMs` 到点会**打断在跑的 agent**（暂停优先于重试/报错）。`flowId`/`agentId`/`runId` 仅允许 `[a-zA-Z0-9_-]`（防目录穿越）。
 
-**bundle 与哈希**：加载时解析 `personaRef` 与所有 code 模块，按内容把每个文件记入 flow bundle，并计入 `specHash`——改 persona/code 会让旧 checkpoint 无法静默续跑（混跑新旧代码）。
+**bundle 与哈希**：加载时解析 `personaRef`、code/tool 模块及其本地 import 图、flow/command 显式 `dependencies`，并递归纳入可达 subflow 的语义哈希，计入 `specHash`——改 persona、code 模块、声明依赖或子流程定义都会让旧 checkpoint 无法静默续跑（混跑新旧代码）。内联 code body 与 `flow.spec.js`/`agents.js` 的注释/格式变化不算单独的原始文件哈希。
 
 ### 让成员会话不出现在侧边栏
 
 每个成员 agent 都跑在真实 DSH 会话上，因此对话会进会话存储（`~/.dsh/sessions/…`）。两个开关控制后续行为，都有**无需改 flow 的默认值**：
 
 - `visibility?: 'listed' | 'hidden'`（flow 级 `defaults.visibility`，**插件默认 `hidden`**）——`hidden` 用 DSH 唯一的子会话标记 `origin: 'subagent'`（附带 `parentSession` 血统与 `delegationDepth: 1`）创建会话；Web 客户端会把 `origin === 'subagent'` 从所有工作区分组中过滤掉，成员不会再出现在「未分组」。注意这只是**可见性**：DSH 仍会持久化会话与投影缓存，没有“这个会话不要落盘”的开关。
-- `transcript?: 'none' | 'run'`（flow 级 `defaults.transcript`，**插件默认 `run`**）——`run` 会在会话销毁前把对话以 JSONL（首行 header + 每个事件）写到 `runs/<runId>/agents/<agentId>.jsonl`，并把路径放进运行结果的 `transcripts` 映射。同一 agent 的多次调用会各写一份（`<agentId>-2.jsonl`…，结果 key 为 `<agentId>#2`…），不会互相覆盖。这是与 run 绑定的持久审计副本（位于会话工作区内，通常就是跑 flow 的仓库目录）。
+- `transcript?: 'none' | 'run'`（flow 级 `defaults.transcript`，**插件默认 `run`**）——`run` 会在会话销毁前把对话以 JSONL（首行 header + 每个事件）写到 `runs/<runId>/agents/attempt-<N>/<agentId>.jsonl`，并把路径放进运行结果的 `transcripts` 映射。同一 attempt 内同一 agent 的多次调用会各写一份（`<agentId>-2.jsonl`…，结果 key 为 `attempt-<N>/<agentId>#2`…）；resume 会使用新的 attempt 目录，不会覆盖旧文件。这是与 run 绑定的持久审计副本（位于会话工作区内，通常就是跑 flow 的仓库目录）。
 
 续跑语义是 **at-least-once**：被暂停/崩溃打断的节点可能重跑，所以 `code` 节点必须纯、未来的外部副作用（`command` 节点）必须幂等。所有终态（含 paused/cancelled）都会销毁本次运行的 agent 并导出 transcript；resume 时 session-mode agent 从持久化会话恢复。`parallel` 节点中途暂停会从它之前的 checkpoint 整体重跑；并行分支不得写同一个 state key（加载时校验）。
 
@@ -110,6 +114,7 @@ export default ({ state, get, fail }) => {
 - **必须是纯函数**：resume 会重放 code 节点，I/O 会执行两次。`timeoutMs`（默认 5s）是协作式超时，只对 async body 生效，在 await 边界检查。
 - code body 是宿主进程里的可信代码（与 `flow.spec.js` 同级信任）；它拿不到 `ctx`，也不能启动 agent。
 - 内联 body 适合一行表达式；更长的逻辑用模块，便于测试与 review。
+- **依赖哈希**：resume gate 会哈希 code/tool 入口模块并递归本地相对 import（静态 import/re-export、字面量动态 import、require；扫描器刻意保持轻量），不遍历裸包名。动态读取的文件或其它不可见资源必须写入 flow 级 `dependencies`（静态路径，相对 flow 目录或绝对，文件或目录）。相对 import 或声明的依赖缺失会在加载时报错。`flow.spec.js`/`agents.js` 只做注释/格式修改不会改语义哈希；其解析后的对象变化会。
 
 ### command 节点（确定性外部步骤）
 
@@ -134,7 +139,8 @@ ledger: {
 - 非零退出是节点错误（走 `onError`），错误消息带 stderr 尾部。
 - **幂等**：续跑是 at-least-once，有外部副作用的命令必须按 `DSH_WORKFLOW_IDEMPOTENCY_KEY` 去重（默认 `<flowId>:<runId>:<nodeId>`，可用 `idempotencyKey` 模板覆盖）。子进程还会收到 `DSH_WORKFLOW_FLOW_ID`、`DSH_WORKFLOW_RUN_ID`、`DSH_WORKFLOW_NODE_ID`、`DSH_WORKFLOW_RUN_DIR`。
 - 在 loop/map 里重复执行时，要提供按迭代区分的 key（例如 `idempotencyKey: 'ledger:{runId}:{loopIndex}'` 或 `...:{item.id}`）——默认 key 只区分节点，不区分同一节点的多次执行。
-- 命令在插件宿主进程里以当前用户权限执行（**不受沙箱约束**）——与 flow 的 JS 同级信任。flow 之外的可执行文件/脚本**不会**进入 `specHash`，需自行版本化。
+- **依赖哈希**：在 command 节点用 `dependencies: ['./tools/ledger.py', './tools/lib']` 声明本地脚本/模块文件或目录（静态路径、不做模板，相对 flow 目录或绝对）；缺失会在加载时报错，内容进入 `specHash`。能静态解析的本地 `run` 文件（绝对或含路径分隔符，且 `cwd` 静态/省略）会自动哈希；`python`/`node` 等裸解释器名和 `cwd` 内容不哈希。脚本内部的 Python/Node import 不会自动追踪，请列入 `dependencies` 或目录；flow 级 `dependencies` 也可用于 code/tool 资产。
+- 命令在插件宿主进程里以当前用户权限执行（**不受沙箱约束**）——与 flow 的 JS 同级信任。未声明的外部脚本不会进入 `specHash`。
 
 ### subflow（`flow` 节点）
 
@@ -149,10 +155,10 @@ call: {
 ```
 
 - `inheritState: true`：子流程从父 state 的副本（叠加 `input`）开始，结束后把子流程 state 合并回父；否则子流程只看到 `input`。
-- 子流程有自己的 `flow.spec.js` / `agents.js` / persona / code 模块和 agent 工作区；它运行在父流程的 runId 与租约之内，transcript 写到 `agents/<childFlowName>/` 并并入结果的 `transcripts`。
-- 每次调用有独立的子 run id（`<parentRunId>-<nodeId>`），同一子流程并行调用时不会共享工作区或默认幂等 key；子流程里的 `command` 以它为 `DSH_WORKFLOW_RUN_ID`，子流程模板可用 `{parentRunId}`。
-- **暂停语义**：子流程内部不写 checkpoint。子流程中途暂停会让父流程暂停，恢复时重跑整个 subflow 节点（at-least-once，与 `parallel` 相同）。递归深度上限 4，直接环会被拒绝；运行预算与父共享。
-- 子流程定义在运行时解析；resume 时只校验父流程自己的 specHash。
+- 子流程是**独立的 child run**：有自己的 runId、checkpoint、lease、agent 工作区、transcript 和 outputs，但沿用父 run 预算（忽略 child 自己的 `defaults.runTimeoutMs`）。父预算暂停会暂停 child 和父；恢复父流程会从 child checkpoint 继续。递归深度上限 4，直接环在加载时拒绝。
+- 每次调用在父 `run.json` 里按稳定执行路径（call-site / loop / map / parallel branch）记录调用项和代际 `gN`。正常父 resume 会继续当前 child（或复用已完成的 child state）；parallel 分支重跑会开新代际，旧代际保留在父 `run.json` 历史中。child run 是内部的：`run_workflow({ resumeRunId: childId })` 会被拒绝，只能由父流程恢复；`takeover` 会传播到过期的 child lease。
+- child transcript 在 `<工作区>/<childFlow>/runs/<childRunId>/agents/attempt-<N>/...`，child outputs 在 `<工作区>/<childFlow>/output/<childRunId>/`（父 `outputDir` 不作用于 child）。父结果 `transcripts` 聚合当前后代，key 形如 `childFlow@childRunId/attempt-1/agent`；顶层 `children` 是当前后代的扁平列表（parentFlow/parentRunId、flow、runId、stopReason、outputs、直接 transcripts、error）。历史代际只在 `run.json`，不进结果。
+- 父 `specHash` 递归包含每个可达子流程的语义 spec/agents 及其 bundle（包括嵌套子流程和声明的依赖）；子流程缺失/非法会让父加载失败；child 定义变化会阻断 resume（除非 `resumeStrict=true`）。`flow` 引用必须是静态字符串，不能是模板。
 
 ### supervisor 模式（账本 + 静态 flow）
 
@@ -169,6 +175,25 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - 确定性规则（`code`：依赖/required/覆盖检查、停止条件、stall 计数）决定**是否继续**；规则不明确时由 agent 决定**往哪走**（target/action）。条件/可选步骤用 `when`/`optional`，可复用能力用 `subflow`。
 - 每轮最终都产出一份 root 状态报告（proved/refuted/未闭 gap/下一步），让运行回到原始 root 目标而不是漂移。
 
+### supervisor tick / 账本契约
+
+无人值守时把 supervisor 做成**有界 tick**：外部调度器（运行宿主里的一个小 Node dispatcher，在 DSH 会话可用时触发）读取 SQLite 账本；若账本里有 current/paused run，就用 `resumeRunId`（过期则带 `takeover: true`）续跑，否则新建一个 tick run；tick flow 在账本写入 active run/状态并完成一个有界周期，下一次 tick 继续（`autoResume: 0`，由账本驱动）。账本里用 claim/lock 行或 SQLite 事务防止 tick/supervisor 重叠；引擎的 run lease 只保证单 run 写者，不锁账本。账本写入用短 `BEGIN IMMEDIATE`/WAL 事务 + `busy_timeout`，按 `DSH_WORKFLOW_IDEMPOTENCY_KEY`（或 cycle/业务 key）幂等，不要在模型调用期间持锁。多个 run 写同一 DB 仍安全；不同 SQLite 文件互相独立。后台 job 仍随 DSH 进程存活，重启后由下一次 tick 恢复。
+
+### 运行元数据、transcript 与清理
+
+- `run.json` 在 run 开始时及每次 pause/resume/终态写入：`status`、`attempt`、时间、父子关联、child 调用/代际映射、transcript manifest、outputs、error；用于恢复/调度，放在 run 目录内。
+- `summary.json` 放在 `<flow>/summaries/<runId>.json`，不随 checkpoint/run 目录清理而消失；终态写入小结果摘要（`result` 超过 64 KiB 时存 `resultTruncated`、顶层 keys 与 SHA-256），以及 outputs/children/error。paused 只写 `run.json`。
+- transcript 按 attempt：`agents/attempt-<N>/<agent>.jsonl`（同一 attempt 多次调用用 `<agent>-2.jsonl` 等）；结果 key 为 `attempt-<N>/<agent>`（或 `...#2`），child 为 `childFlow@childRunId/attempt-<N>/<agent>`；旧 attempt 不覆盖。
+- 默认建议：terminal run 在所属顶层 flow 中保留最近 20 个 **或** 30 天内（并集）；paused/running 与 live lease 永不清理；child 跟随父组。terminal 的 workspace 与过期 lease 是临时产物；summary 同样默认保留策略但独立清理。
+- 手动清理（默认 dry-run）：
+
+```sh
+node scripts/prune-runs.mjs --workspace <workdir> [--flow <name>] \
+  --keep-days 30 --keep-runs 20 --apply
+```
+
+  不删除输出文件、自定义 `outputDir` 或 DSH session 记录；没有 `run.json` 的旧 run 会跳过。DSH 0.2.x/0.3.0 没有 session 删除 API，隐藏成员会话记录与 projection cache 由用户/DSH 侧管理。
+
 **单 agent 工具与技能（按文件/文件夹绝对路径加载）**：`AgentConfig.tools` 为**绝对路径**的 ESM 插件模块文件（`.js/.mjs/.ts`，导出 Cordis 插件 `apply(ctx)`，内部 `ctx.tools.register`），加载到该 agent 作用域（仅该 agent 可见）；缺失/非法文件在创建 agent 时 fail-loud。`AgentConfig.skills` 为**直接含 `SKILL.md` 的技能文件夹**（绝对路径）——引擎以其父目录为隔离技能根（`includeDefaultRoots:false`），该 agent 只见这些技能。加载任意代码属 shell 级信任。
 
 `file-inspect` 示例：`run_workflow flow: 'file-inspect' input: { file: './x.md', dir: './docs' }` 读取指定文件与目录内容并产出报告（经 `outputs` 收集）。`file`/`dir` 均声明为 `path: true`，相对路径会按会话工作区解析成绝对路径后再交给 agent。
@@ -177,17 +202,21 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 
 ## 已知局限
 
-- 内置 workflow-run UI 的成员"点开子会话"导航受限（我们的 agent 是顶层会话，非 subagent origin），但 run/阶段/成员状态树正常显示。
+- 隐藏成员会话以 `origin: 'subagent'` 标记，不出现在 Web 侧边栏，但不能在 Web UI 中直接打开（通过 run 的 `transcripts` 文件查看）。会话记录仍持久化在磁盘上；DSH 0.2.x/0.3.0 没有删除 API，`discard` 保留模式尚未实现。
 - 前台 `run_workflow` 占用父轮次（靠 `runTimeoutMs` 分段）；需要不占用就用 `background: true`。后台 job 的生命周期等于进程生命周期——进程重启后 checkpoint 还在，可用 `resumeRunId` 手动接续。
 - `autoResume` 上限 3 且必须有正预算；不存在无界的自动续跑。
 - 崩溃的 `parallel` 恢复时会整体重跑。
 - spec 变更阻断续跑（除非 `resumeStrict=true`）。
+- parallel 分支内的 subflow 跟随 parallel 重跑：父暂停恢复后该分支重跑，subflow 开新的 child 代际，旧代际保留为历史。
+- subflow 的恢复映射与代际是内部机制：child run 不能直接 `resumeRunId`，只能随父流程恢复。
+- run 目录与 summary 不会自动清理；请使用默认 dry-run 的 `scripts/prune-runs.mjs`。该工具不会触碰 DSH session 记录。
+- 依赖哈希是静态的：code/tool 只扫描轻量本地相对 import（不遍历包内部），command 脚本内部的 import 需要用 `dependencies` 显式列出，child flow 的哈希是语义哈希（数据模块的注释/格式变化不算）。0.0.28 之前含 subflow 的 flow 会得到新的 `specHash`，需要 `resumeStrict` 或新 run。
 - 物化的 `agent.cordis.yml` 是配置参考快照（模型路由/记忆/工具选择属引擎），非可独立运行的完整预设。
 - Windows：示例用纯 LLM 推理；用 shell 工具的 flow 经挂载预设走平台分支。
 
 ## 兼容性
 
-- 已对 dsh **0.2.1-rc.2** 实测（seam 包 `@deepseek-ai/dsh-{agent,llm,session,tools,skill-filesystem}`）；manifest 声明 `engines.dsh: "^0.2.0 || ^0.2.1-rc.2"`，同一范围也写在可选的 seam peer 上，安装时的兼容性门禁会直接拒绝不匹配的运行时。
+- 已对 dsh **0.2.1-rc.2** 和 **0.3.0-rc.1** 实测（seam 包 `@deepseek-ai/dsh-{agent,llm,session,tools,skill-filesystem}`）；manifest 声明 `engines.dsh: "^0.2.0 || ^0.2.1-rc.2 || ^0.3.0-rc.1"`，同一范围也写在可选的 seam peer 上，安装时的兼容性门禁会直接拒绝不匹配的运行时。
 - 预发布注意：单独写 `^0.2.0` **不匹配** `0.2.1-rc.2`（semver 默认排除预发布，除非比较器带同一版本元组），所以范围里要加 `^0.2.1-rc.2`。硬 pin 的包可用 `dsh plugin allow-version` 按精确版本豁免。
 - setup 通过第二个参数拿到 agent；`agentCtx.agent` 保留为 0.1.x 兜底。子会话会记录 `agentPreset` 与 `parentSession`，父预设优先用 `agentPresets.composedPreset()` 解析，再回退 `session.header.agentPreset`。
 - 与平台 delegation 对齐：成员会话写入 `sandbox/mode`（来自 `AgentConfig.sandbox`，否则继承父会话的显式覆盖）与 `approval/policy: 'never'`，都带 `source: 'delegation'` —— 后台成员不会卡在交互式审批上。
@@ -205,6 +234,10 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 ```sh
 npm install            # 用 --legacy-peer-deps；seam 包来自 dsh 安装
 npm run check          # typecheck + typecheck:dsh + vitest + build
+
+# 兼容探针（compat-audit/ 留在本地，不随包发布）：
+node compat-audit/run-probes.mjs
+node compat-audit/run-cross-process.mjs   # 双进程；crash/takeover 使用短 lease TTL
 ```
 
-`npm run typecheck:dsh` 用**已安装的 dsh** 的 seam 类型做检查（`$DSH_SEAMS_DIR`，默认 `~/.dsh/profiles/node_modules/@deepseek-ai`），是 dsh 升级后的漂移探测器。
+`npm run typecheck:dsh` 用**已安装的 dsh** 的 seam 类型做检查（解析顺序：`$DSH_SEAMS_DIR` → 全局 `dsh` 安装（`npm root -g` 下的 `<dsh>/node_modules/@deepseek-ai`）→ `~/.dsh/profiles/node_modules/@deepseek-ai`），是 dsh 升级后的漂移探测器。

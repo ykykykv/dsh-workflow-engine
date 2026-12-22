@@ -46,6 +46,13 @@ export interface SubflowRunOutcome {
   error?: string
 }
 
+export interface SubflowInvocation {
+  /** Stable execution path (call-site positions, loop/map indices, branch scopes) for this invocation. */
+  path: string
+  /** True when the subflow node runs inside a parallel branch of this run. */
+  parallel: boolean
+}
+
 /** Environment a code node sees (state + map/loop position). */
 export type CodeEnv = EvalEnv
 
@@ -56,7 +63,7 @@ export interface OrchestratorHooks {
   /** Deterministic external step. Omitted runtimes reject `command` nodes. */
   runCommand?(node: CommandNode, nodeId: string, env: EvalEnv): Promise<CommandRunOutcome>
   /** Nested static flow. Omitted runtimes reject `flow` nodes. */
-  runSubflow?(node: FlowCallNode, nodeId: string, env: EvalEnv): Promise<SubflowRunOutcome>
+  runSubflow?(node: FlowCallNode, nodeId: string, env: EvalEnv, invocation: SubflowInvocation): Promise<SubflowRunOutcome>
   emit(event: string, payload: Record<string, unknown> | undefined): void
   checkpoint(snapshot: { lastNodeId: string | null; stack: Frame[]; state: Record<string, unknown> }): void | Promise<void>
   onPhase(title: string): void
@@ -147,7 +154,7 @@ export async function runOrchestrator(
     agents,
     state: { ...initialState },
     hooks,
-    stack: restore ? restore.stack.map(f => ({ ...f })) : [{ type: 'seq', refs: [entry], index: 0, checkpoint: false }],
+    stack: restore ? restore.stack.map(f => ({ ...f })) : [{ type: 'seq', refs: [entry], index: 0, checkpoint: false, scope: 'root' }],
     contextFrames: [],
     lastNodeId: restore?.lastNodeId ?? null,
     startTs: hooks.now(),
@@ -177,6 +184,15 @@ export async function runOrchestrator(
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(payload)) out[k] = renderTemplate(v, env(run), run.hooks.readers)
     return out
+  }
+
+  const invocationPath = (run: RunCtx): string => {
+    const frames = [...run.contextFrames, ...run.stack]
+    return frames.map((frame) => {
+      if (frame.type === 'seq') return `s:${frame.scope ?? ''}:${frame.index}`
+      if (frame.type === 'loop') return `l:${frame.scope ?? ''}:${frame.iter}`
+      return `m:${frame.scope ?? ''}:${frame.index}`
+    }).join('/')
   }
 
   const runAgentWithRetry = async (run: RunCtx, node: AgentNode | DecisionNode): Promise<AgentRunOutcome> => {
@@ -210,7 +226,7 @@ export async function runOrchestrator(
     if (p !== undefined && p.kind === 'goto') {
       // A goto inside a parallel branch stays inside that branch.
       run.stack.length = 0
-      run.stack.push({ type: 'seq', refs: [p.node], index: 0, checkpoint: false })
+      run.stack.push({ type: 'seq', refs: [p.node], index: 0, checkpoint: false, scope: `${nodeId}__goto` })
       return { kind: 'ok' }
     }
     if (node.optional === true) {
@@ -278,7 +294,7 @@ export async function runOrchestrator(
           )
         }
         const refs: (string | FlowNode)[] = Array.isArray(target) ? target : [target]
-        run.stack.push({ type: 'seq', refs, index: 0, checkpoint: false })
+        run.stack.push({ type: 'seq', refs, index: 0, checkpoint: false, scope: `${nodeId}__decision` })
         return { kind: 'ok' }
       }
       case 'code': {
@@ -337,7 +353,10 @@ export async function runOrchestrator(
         const retryMax = node.onError?.kind === 'retry' ? (node.onError.max ?? 0) : 0
         let outcome: SubflowRunOutcome = { ok: false, error: 'unknown' }
         for (let attempt = 0; attempt <= retryMax; attempt++) {
-          outcome = await run.hooks.runSubflow(node, nodeId, env(run))
+          outcome = await run.hooks.runSubflow(node, nodeId, env(run), {
+            path: invocationPath(run),
+            parallel: run.nested === true,
+          })
           if (outcome.ok || outcome.paused === true || outcome.cancelled === true) break
           if (run.hooks.isRunPaused?.()) break
         }
@@ -353,7 +372,9 @@ export async function runOrchestrator(
         return { kind: 'ok' }
       }
       case 'parallel': {
-        const signals = await Promise.all(node.branches.map(b => execBranchList(run, b)))
+        const signals = await Promise.all(
+          node.branches.map((b, index) => execBranchList(run, b, `${nodeId}__branch${index}`)),
+        )
         if (run.hooks.isCancelled() || signals.some(s => s.kind === 'cancelled')) return { kind: 'cancelled' }
         if (run.hooks.isRunPaused?.() || signals.some(s => s.kind === 'paused')) return { kind: 'paused' }
         const err = signals.find(s => s.kind === 'error')
@@ -369,10 +390,10 @@ export async function runOrchestrator(
 
   // A parallel branch gets its own execution stack but shares state, and it
   // inherits the enclosing frames as context (map/loop variables).
-  const execBranchList = async (parent: RunCtx, refs: (string | FlowNode)[]): Promise<StepSignal> => {
+  const execBranchList = async (parent: RunCtx, refs: (string | FlowNode)[], scope: string): Promise<StepSignal> => {
     const branch: RunCtx = {
       ...parent,
-      stack: [{ type: 'seq', refs, index: 0, checkpoint: false }],
+      stack: [{ type: 'seq', refs, index: 0, checkpoint: false, scope }],
       contextFrames: [...parent.contextFrames, ...parent.stack],
       nested: true,
     }
@@ -394,26 +415,31 @@ export async function runOrchestrator(
           continue
         }
         const ref = top.refs[top.index]!
+        const slot = top.index
         top.index++
         const node = resolveNode(run.spec, ref)
         if (!node) return { kind: 'error', node: String(ref), message: 'unknown node' }
+        const nodeId = typeof ref === 'string'
+          ? ref
+          : top.scope === undefined ? 'inline' : `${top.scope}__item${slot}`
         if (node.when !== undefined && !evalPredicate(node.when, env(run), run.hooks.readers)) continue
         if (isCompound(node)) {
-          if (node.kind === 'sequence') run.stack.push({ type: 'seq', refs: node.nodes, index: 0, checkpoint: false })
+          if (node.kind === 'sequence') run.stack.push({ type: 'seq', refs: node.nodes, index: 0, checkpoint: false, scope: nodeId })
           else if (node.kind === 'branch') {
-            const raw = evalPredicate(node.if, env(run), run.hooks.readers) ? node.then : (node.else ?? [])
+            const takeThen = evalPredicate(node.if, env(run), run.hooks.readers)
+            const raw = takeThen ? node.then : (node.else ?? [])
             const chosen: (string | FlowNode)[] = Array.isArray(raw) ? raw : [raw]
-            run.stack.push({ type: 'seq', refs: chosen, index: 0, checkpoint: false })
+            run.stack.push({ type: 'seq', refs: chosen, index: 0, checkpoint: false, scope: `${nodeId}__${takeThen ? 'then' : 'else'}` })
           } else if (node.kind === 'loop') {
-            run.stack.push({ type: 'loop', body: node.body, iter: 0, maxIter: node.maxIter, until: node.until })
+            run.stack.push({ type: 'loop', body: node.body, iter: 0, maxIter: node.maxIter, until: node.until, scope: `${nodeId}__body` })
           } else if (node.kind === 'map') {
             const items = getPath(run.state, node.items)
             if (!Array.isArray(items)) return { kind: 'error', node: node.items, message: 'map items is not an array' }
-            run.stack.push({ type: 'map', items, index: 0, as: node.as, forEach: node.forEach })
+            run.stack.push({ type: 'map', items, index: 0, as: node.as, forEach: node.forEach, scope: `${nodeId}__forEach` })
           }
           continue
         }
-        const sig = await execPrimitive(run, node, typeof ref === 'string' ? ref : 'inline')
+        const sig = await execPrimitive(run, node, nodeId)
         if (run.hooks.isCancelled()) return { kind: 'cancelled' }
         if (sig.kind === 'break') {
           // Pop up to and including the nearest loop frame; stop the flow if none.
@@ -435,14 +461,14 @@ export async function runOrchestrator(
         if (top.iter >= top.maxIter) { run.stack.pop(); continue }
         top.iter++
         run.hooks.onPhase(`loop#${top.iter}`)
-        run.stack.push({ type: 'seq', refs: top.body, index: 0, checkpoint: true })
+        run.stack.push({ type: 'seq', refs: top.body, index: 0, checkpoint: true, scope: top.scope })
         continue
       }
       if (top.type === 'map') {
         if (top.index >= top.items.length) { run.stack.pop(); continue }
         top.index++
         run.hooks.onPhase(`map#${top.index}`)
-        run.stack.push({ type: 'seq', refs: top.forEach, index: 0, checkpoint: true })
+        run.stack.push({ type: 'seq', refs: top.forEach, index: 0, checkpoint: true, scope: top.scope })
         continue
       }
       return { kind: 'error', node: run.lastNodeId ?? '?', message: 'corrupt stack' }
