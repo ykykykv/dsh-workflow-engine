@@ -24,7 +24,7 @@ export default {
 1. 编写一个可运行的 Python 3 脚本 {state.projectDir}/solution/solve.py，实现 03-math.md 中的模型/算法并完成题目要求的计算。
 2. 脚本应尽量只使用 Python 标准库；只有确认环境中存在时才使用 numpy/scipy/matplotlib 等库。不要访问网络。
 3. 将关键数值结果、校验量和必要的表格/图形数据写入 {state.projectDir}/solution/results.json，并在 stdout 打印清晰的摘要。
-4. 请使用可用工具实际运行/检查你的脚本并修正错误；随后流程会再次正式执行 python solution/solve.py。
+4. 不要自行执行 shell/Python；写好后由引擎的下一步命令节点运行。
 5. 不要修改 paper/paper.md；如果需要图表，可把数据或图片放在 solution/ 下。
 导师指导：{state.guidance}
 完成后返回不超过 1200 字的中文实现说明，列出运行命令、结果和已知问题。`,
@@ -38,6 +38,7 @@ export default {
       env: { PYTHONIOENCODING: 'utf-8' },
       parse: 'text',
       timeoutMs: 300000,
+      sandbox: 'workspace-write',
       store: 'runOutput',
     },
     verify: {

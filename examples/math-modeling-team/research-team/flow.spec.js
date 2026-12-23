@@ -1,11 +1,18 @@
 export default {
   name: 'math-modeling-research-team',
-  description: 'Static multi-agent research discussion: three proposers, a critic, and a moderator in a bounded consensus loop.',
+  description: 'Static multi-agent research discussion: three proposers run in parallel each round, then a critic and a moderator in a bounded consensus loop.',
   state: {
     projectDir: { type: 'string', required: true, path: true },
     guidance: { type: 'string' },
     moderator: { type: 'json' },
     summary: { type: 'string' },
+    stageStatus: { type: 'string' },
+    issues: { type: 'array', element: { type: 'string' } },
+  },
+  returns: {
+    stageStatus: { type: 'string', required: true },
+    summary: { type: 'string', required: true },
+    issues: { type: 'array', element: { type: 'string' }, required: true },
   },
   sharedWorkspace: '{state.projectDir}',
   defaults: { timeoutMs: 600000, runTimeoutMs: 0 },
@@ -13,12 +20,16 @@ export default {
   entry: 'start',
   nodes: {
     start: { kind: 'sequence', nodes: ['loop', 'finish'] },
-    loop: { kind: 'loop', until: 'moderator.consensus==true', maxIter: 3, body: ['round'] },
-    round: { kind: 'sequence', nodes: ['proposeA', 'proposeB', 'proposeC', 'critique', 'moderate'] },
+    loop: { kind: 'loop', until: 'moderator.consensus==true', maxIter: 3, onExhausted: 'continue', body: ['round'] },
+    round: { kind: 'sequence', nodes: ['proposals', 'critique', 'moderate'] },
+    proposals: {
+      kind: 'parallel',
+      branches: [['proposeA'], ['proposeB'], ['proposeC']],
+    },
     proposeA: {
       kind: 'agent',
       agent: 'proposerA',
-      task: `你是提案人 A。项目目录：{state.projectDir}。请读取 {state.projectDir}/problem.md、{state.projectDir}/01-scout.md；如果存在，也读取上一轮的 {state.projectDir}/research/proposal-a.md、proposal-b.md、proposal-c.md、critique.md 和 {state.projectDir}/02-research.md。
+      task: `你是提案人 A。项目目录：{state.projectDir}。请读取 {state.projectDir}/problem.md、{state.projectDir}/01-scout.md；如果存在，也读取上一轮的 {state.projectDir}/02-research.md 和 {state.projectDir}/research/critique.md。本轮三位提案人并行写入 proposal-a/b/c.md，请不要读取本轮的其他提案文件，等 critic 汇总。
 本轮任务：
 1. 提出/修订一个可比较的建模方案，说明假设、变量、数据需求、求解路线和风险。
 2. 回应上一轮主持人 issues：{state.moderator.issues}
@@ -31,9 +42,9 @@ export default {
     proposeB: {
       kind: 'agent',
       agent: 'proposerB',
-      task: `你是提案人 B。项目目录：{state.projectDir}。请读取 {state.projectDir}/problem.md、{state.projectDir}/01-scout.md 和本轮 {state.projectDir}/research/proposal-a.md；如果存在，也读取 {state.projectDir}/02-research.md 和上一轮讨论记录。
+      task: `你是提案人 B。项目目录：{state.projectDir}。请读取 {state.projectDir}/problem.md、{state.projectDir}/01-scout.md；如果存在，也读取上一轮的 {state.projectDir}/02-research.md 和 {state.projectDir}/research/critique.md。本轮三位提案人并行写入 proposal-a/b/c.md，请不要读取本轮的其他提案文件，也不要等待其他提案人完成。
 本轮任务：
-1. 提出与 A 不同或互补的方案，指出 A 方案的盲点，并给出论证。
+1. 提出与已有方案不同或互补的方案，指出已有方案的盲点，并给出论证。
 2. 回应上一轮主持人 issues：{state.moderator.issues}
 3. 写入 {state.projectDir}/research/proposal-b.md（中文）。
 本阶段只做方案讨论，不要运行代码、安装依赖或编写完整求解程序；数值实现留给 code 阶段。
@@ -44,7 +55,7 @@ export default {
     proposeC: {
       kind: 'agent',
       agent: 'proposerC',
-      task: `你是提案人 C。项目目录：{state.projectDir}。请读取 {state.projectDir}/problem.md、{state.projectDir}/01-scout.md、本轮 {state.projectDir}/research/proposal-a.md 和 proposal-b.md；如果存在，也读取 {state.projectDir}/02-research.md。
+      task: `你是提案人 C。项目目录：{state.projectDir}。请读取 {state.projectDir}/problem.md、{state.projectDir}/01-scout.md；如果存在，也读取上一轮的 {state.projectDir}/02-research.md 和 {state.projectDir}/research/critique.md。本轮三位提案人并行写入 proposal-a/b/c.md，请不要读取本轮的其他提案文件，也不要等待其他提案人完成。
 本轮任务：
 1. 从数据可得性、计算可行性、可验证性和论文表达角度提出第三种方案或关键修正。
 2. 回应上一轮主持人 issues：{state.moderator.issues}
@@ -87,6 +98,9 @@ export default {
       },
       store: 'moderator',
     },
-    finish: { kind: 'set', assign: { summary: '{moderator.summary}' } },
+    finish: {
+      kind: 'code',
+      run: "const m = state.moderator ?? {}; return { patch: { stageStatus: m.consensus===true ? 'passed' : 'maxIterations', summary: typeof m.summary==='string' ? m.summary : '', issues: Array.isArray(m.issues) ? m.issues : [] } }",
+    },
   },
 }

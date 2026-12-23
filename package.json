@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-workflow-engine",
-  "version": "0.0.31",
+  "version": "0.0.32",
   "description": "Declarative multi-agent workflow engine: flow spec + agent config, checkpoint/pause-resume, per-agent memory, materialization",
   "private": true,
   "type": "module",
@@ -19,6 +19,7 @@
     "test": "vitest run tests src/engine/__tests__",
     "check": "npm run typecheck && npm run typecheck:dsh && npm test && npm run build",
     "prune-runs": "node scripts/prune-runs.mjs",
+    "prune-projects": "node scripts/prune-projects.mjs",
     "prepack": "npm run build",
     "prepare": "npm run build"
   },
@@ -31,11 +32,21 @@
     "@deepseek-ai/dsh-tools": "^0.2.0 || ^0.2.1-rc.2"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-agent": { "optional": true },
-    "@deepseek-ai/dsh-llm": { "optional": true },
-    "@deepseek-ai/dsh-session": { "optional": true },
-    "@deepseek-ai/dsh-skill-filesystem": { "optional": true },
-    "@deepseek-ai/dsh-tools": { "optional": true }
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-skill-filesystem": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
   },
   "dsh": {
     "bundle": {

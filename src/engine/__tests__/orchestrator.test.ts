@@ -376,6 +376,47 @@ describe('orchestrator', () => {
     expect(r.stopReason).toBe('completed')
   })
 
+  it('fails when a loop is exhausted with onExhausted=fail', async () => {
+    const spec: FlowSpec = {
+      name: 'exhaust', state: {}, entry: 'main',
+      nodes: { main: { kind: 'loop', maxIter: 1, until: 'done==true', onExhausted: 'fail', body: [{ kind: 'set', assign: { seen: '1' } }] } },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks())
+    expect(r.stopReason).toBe('failed')
+    expect(r.error?.message).toMatch(/exhausted/)
+  })
+
+  it('stops on a fatal agent outcome without retrying or applying onError', async () => {
+    const spec: FlowSpec = {
+      name: 'fatal-agent', state: {}, entry: 'main',
+      nodes: { main: { kind: 'agent', agent: 'worker', task: 'hi', onError: { kind: 'continue', store: 'err' } } },
+    }
+    let calls = 0
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runAgent: async () => { calls++; return { ok: false, error: 'token budget exceeded', fatal: true } },
+    }))
+    expect(r.stopReason).toBe('failed')
+    expect(calls).toBe(1)
+    expect(r.error?.message).toMatch(/token budget/)
+    expect(r.error?.node).toBe('main')
+  })
+
+  it('propagates a fatal parallel branch failure instead of reporting completion', async () => {
+    const spec: FlowSpec = {
+      name: 'fatal-parallel', state: {}, entry: 'main',
+      nodes: {
+        main: { kind: 'parallel', branches: [['a']] },
+        a: { kind: 'agent', agent: 'worker', task: 'hi' },
+      },
+    }
+    const r = await runOrchestrator(spec, agents, {}, 'main', makeHooks({
+      runAgent: async () => ({ ok: false, error: 'token budget exceeded', fatal: true }),
+    }))
+    expect(r.stopReason).toBe('failed')
+    expect(r.error?.message).toMatch(/token budget/)
+    expect(r.error?.node).toBe('a')
+  })
+
   it('runs a map with item scope and push accumulation', async () => {
     const spec: FlowSpec = {
       name: 's', state: {},

@@ -10,7 +10,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import type { Checkpoint, EngineConfig, EvalEnv, FlowCallNode, RunChildSummary, RunWorkflowResult, RunWorkflowStarted, SandboxMode, StopReason } from './types.ts'
+import type { AgentUsage, Checkpoint, EngineConfig, EvalEnv, FlowCallNode, RunChildSummary, RunWorkflowResult, RunWorkflowStarted, SandboxMode, StopReason } from './types.ts'
 import { loadFlow, listBuiltins, resolveSubflowDir, type LoadedFlow } from './engine/loader.ts'
 import { materializeAgents } from './engine/materialize.ts'
 import { collectOutputs } from './engine/collect.ts'
@@ -19,18 +19,18 @@ import { createMonitor, type WorkflowMonitor } from './engine/monitor.ts'
 import { runOrchestrator, type OrchestratorHooks, type SubflowRunOutcome } from './engine/orchestrator.ts'
 import type { Frame } from './types.ts'
 import { hashSpec, parseCheckpoint, resumeAllowed, serializeCheckpoint, atomicWriteFile } from './engine/checkpoint.ts'
-import { assertSafeId } from './engine/validate.ts'
+import { assertSafeId, validateStateAgainstShape } from './engine/validate.ts'
 import { defaultReaders } from './engine/readers.ts'
 import type { AgentPresetsLike } from './engine/preset-mount.ts'
 import { resolveEngineConfig, type ResolvedConfig } from './engine/config.ts'
-import { acquireLease } from './engine/lease.ts'
+import { acquireLease, type Lease } from './engine/lease.ts'
 import { backgroundJobs, outcomeOf, runWithAutoResume, truncate, type JobOutcomeLike } from './engine/background.ts'
 import { CodeFailError, executeCodeNode, type CodeNodeApi } from './engine/code.ts'
 import { getPath } from './engine/path.ts'
 import { renderTemplate } from './engine/template.ts'
 import { writeTranscript } from './engine/transcript.ts'
-import { executeCommand } from './engine/command.ts'
-import { resolveSharedWorkspace } from './engine/workspace.ts'
+import { executeCommand, resolveCommandExecutable } from './engine/command.ts'
+import { refreshProjectMarker, resolveSharedWorkspace, snapshotWorkspace } from './engine/workspace.ts'
 import {
   readRunMetadata,
   runMetaPath,
@@ -57,6 +57,14 @@ const MAX_AUTO_RESUME = 3
 interface SandboxPolicyLike {
   resolve(request?: { session?: Session }): { workspaceRoot: string }
   overrideOf?(session: Session): SandboxMode | undefined
+}
+
+interface SandboxLike {
+  confine(
+    argv: readonly string[],
+    policy: { mode: 'read-only' | 'workspace-write'; workspaceRoot: string; sessionId?: unknown },
+    signal?: AbortSignal,
+  ): Promise<{ argv: string[]; enforcement: 'full' | 'partial' }>
 }
 
 export interface Config extends EngineConfig {}
@@ -193,6 +201,13 @@ interface RunControl {
   pauseSignal?: AbortSignal
   sharedBudget?: boolean
   subflowDepth?: number
+  /** Shared-project leases across this run tree (owned by the top-level run). */
+  projectLocks?: ProjectLockRegistry
+}
+
+interface ProjectLockRegistry {
+  leases: Map<string, Lease>
+  pending: Map<string, Promise<void>>
 }
 
 async function runWorkflow(ctx: Context, resolved: ResolvedConfig, args: WorkflowArgs, exec: ToolRunContext): Promise<string> {
@@ -356,8 +371,16 @@ async function executeRun(
   let runTimer: NodeJS.Timeout | undefined
   const clearRunTimer = (): void => { if (runTimer !== undefined) { clearTimeout(runTimer); runTimer = undefined } }
   let runMeta: RunMetadata | undefined
+  const projectLocks: ProjectLockRegistry = control.projectLocks ?? { leases: new Map(), pending: new Map() }
+  const ownsProjectLocks = control.projectLocks === undefined
+  const acquiredProjects: string[] = []
+  const runUsage: AgentUsage = {
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0,
+  }
+  const tokenBudget = loaded.spec.defaults?.maxTokens
   try {
-    const existingMeta = await readRunMetadata(metaPath)
+  const existingMeta = await readRunMetadata(metaPath)
+  if (existingMeta?.usage !== undefined) Object.assign(runUsage, existingMeta.usage)
     const attempt = control.resume ? (existingMeta?.attempt ?? 0) + 1 : 1
     const transcriptManifest: TranscriptEntry[] = [...(existingMeta?.transcriptManifest ?? [])]
     runMeta = {
@@ -379,6 +402,9 @@ async function executeRun(
     delete runMeta.stopReason
     delete runMeta.finishedAt
     delete runMeta.error
+    delete runMeta.artifacts
+    delete runMeta.artifactsTruncated
+    delete runMeta.outputs
     await writeRunMetadata(metaPath, runMeta)
     await materializeAgents(loaded.agents, { workspaceRoot, flowId, pluginVersion: PLUGIN_VERSION })
 
@@ -428,6 +454,37 @@ async function executeRun(
     const sharedWorkspace = await resolveSharedWorkspace(
       loaded.spec.sharedWorkspace, initialState, flowId, runId, workspaceRoot,
     )
+    if (sharedWorkspace !== undefined && !projectLocks.leases.has(sharedWorkspace)) {
+      let pending = projectLocks.pending.get(sharedWorkspace)
+      if (pending === undefined) {
+        const created = (async () => {
+          const lease = await acquireLease({
+            path: join(sharedWorkspace, '.dsh-workflow-project.lock'),
+            runId,
+            owner: `project:${process.pid}`,
+            takeover: parsed.takeover,
+            ttlMs: resolved.leaseTtlMs,
+            heartbeatMs: resolved.leaseHeartbeatMs,
+          })
+          projectLocks.leases.set(sharedWorkspace, lease)
+          acquiredProjects.push(sharedWorkspace)
+          try {
+            await refreshProjectMarker(workspaceRoot, sharedWorkspace, flowId, runId)
+          } catch (error) {
+            const line = `[workflow:${flowId}] project marker refresh failed: ${messageOf(error)}`
+            control.onLog?.(line)
+            console.log(line)
+          }
+        })()
+        pending = created.finally(() => { projectLocks.pending.delete(sharedWorkspace) })
+        projectLocks.pending.set(sharedWorkspace, pending)
+      }
+      try {
+        await pending
+      } catch (error) {
+        throw new Error(`shared workspace ${sharedWorkspace} is busy: ${messageOf(error)}`)
+      }
+    }
     const runner = new AgentRunner(ctx, flowId, runId, workspaceRoot, control.parent, seedSessions, {
       defaultVisibility: loaded.spec.defaults?.visibility,
       defaultTranscript: loaded.spec.defaults?.transcript,
@@ -577,6 +634,7 @@ async function executeRun(
               pauseSignal: runAbort.signal,
               sharedBudget: true,
               subflowDepth: depth + 1,
+              projectLocks,
             })
             if (entry.current !== undefined) {
               entry.current.status = childResult.stopReason
@@ -657,7 +715,21 @@ async function executeRun(
           timeoutMs: clampTimeout(node.timeoutMs ?? loaded.spec.defaults?.timeoutMs, resolved.defaultTimeoutMs, resolved.maxTimeoutMs),
           signal: nodeSignal(),
         })
+        if (result.usage !== undefined) {
+          runUsage.inputTokens += result.usage.inputTokens
+          runUsage.outputTokens += result.usage.outputTokens
+          runUsage.cacheReadTokens += result.usage.cacheReadTokens
+          runUsage.cacheWriteTokens += result.usage.cacheWriteTokens
+          runUsage.totalTokens += result.usage.totalTokens
+        }
         monitor?.agentEnd(seq, result.ok ? 'completed' : 'failed')
+        if (tokenBudget !== undefined && runUsage.totalTokens > tokenBudget) {
+          return {
+            ok: false,
+            error: `token budget exceeded: ${runUsage.totalTokens} > ${tokenBudget}`,
+            fatal: true,
+          }
+        }
         return { ok: result.ok, store: node.store, value: result.value, error: result.error }
       },
       async runCode(node, env) {
@@ -705,9 +777,31 @@ async function executeRun(
         childEnv.DSH_WORKFLOW_IDEMPOTENCY_KEY = idempotencyKey
         childEnv.DSH_WORKFLOW_RUN_DIR = join(workspaceRoot, flowId, 'runs', runId)
         try {
+          let argv: readonly string[] | undefined
+          if (node.sandbox !== undefined) {
+            const sandbox = ctx.get('sandbox') as SandboxLike | undefined
+            if (sandbox === undefined) throw new Error('command sandbox requested but ctx.sandbox is unavailable')
+            const executable = resolveCommandExecutable(node.run, cwd)
+            const confined = await sandbox.confine(
+              [executable, ...args],
+              {
+                mode: node.sandbox,
+                workspaceRoot: sharedWorkspace ?? cwd,
+                ...(control.parent?.sessionId === undefined ? {} : { sessionId: control.parent.sessionId }),
+              },
+              nodeSignal(),
+            )
+            if (confined.enforcement !== 'full') {
+              const line = `[workflow:${flowId}] command sandbox enforcement=${confined.enforcement} for ${nodeId}`
+              control.onLog?.(line)
+              console.log(line)
+            }
+            argv = confined.argv
+          }
           const result = await executeCommand(node, {
             cwd,
             args,
+            ...(argv === undefined ? {} : { argv }),
             env: childEnv,
             parse: node.parse ?? 'json',
             timeoutMs: clampTimeout(node.timeoutMs, 5_000, resolved.defaultTimeoutMs),
@@ -740,12 +834,31 @@ async function executeRun(
 
     const result = await runOrchestrator(loaded.spec, loaded.agents, initialState, loaded.spec.entry, hooks, restore, { flowId, runId })
     clearRunTimer()
-    monitor?.runEnd(result.stopReason)
 
     // Session disposition: dispose every run session on every outcome, so
     // paused/cancelled runs also release live agents and export transcripts.
     // Resume rebuilds session-mode agents from the persisted session.
     await runner.disposeAll()
+
+    if (result.stopReason === 'completed' && loaded.spec.returns !== undefined) {
+      const contract = validateStateAgainstShape(result.state, loaded.spec.returns)
+      if (!contract.ok) {
+        monitor?.runEnd('error')
+        throw new Error(`flow returns contract failed: ${contract.errors.join('; ')}`)
+      }
+    }
+    monitor?.runEnd(result.stopReason)
+
+    let snapshot: Awaited<ReturnType<typeof snapshotWorkspace>> | undefined
+    if (sharedWorkspace !== undefined && result.stopReason === 'completed') {
+      try {
+        snapshot = await snapshotWorkspace(sharedWorkspace)
+      } catch (error) {
+        const line = `[workflow:${flowId}] artifact snapshot failed: ${messageOf(error)}`
+        control.onLog?.(line)
+        console.log(line)
+      }
+    }
 
     // Collect declared outputs to a stable location (option C).
     const outputDir = parsed.outputDir !== undefined
@@ -790,6 +903,11 @@ async function executeRun(
         ...(finishedAt !== undefined ? { finishedAt } : {}),
         transcriptManifest,
         ...(outputs.length > 0 ? { outputs } : {}),
+        ...(snapshot === undefined ? {} : {
+          artifacts: snapshot.artifacts,
+          ...(snapshot.truncated ? { artifactsTruncated: true } : {}),
+        }),
+        usage: runUsage,
         ...(result.error ? { error: { node: result.error.node, message: result.error.message, checkpointPath } } : {}),
       }
       await writeRunMetadata(metaPath, runMeta)
@@ -802,6 +920,11 @@ async function executeRun(
           ...(runMeta.parentRunId !== undefined ? { parentRunId: runMeta.parentRunId } : {}),
           ...summarizeResult(stopReason === 'completed' ? payload.result : undefined),
           ...(outputs.length > 0 ? { outputs } : {}),
+          ...(snapshot === undefined ? {} : {
+            artifacts: snapshot.artifacts,
+            ...(snapshot.truncated ? { artifactsTruncated: true } : {}),
+          }),
+          usage: runUsage,
           ...(descendants.children.length > 0
             ? {
                 children: descendants.children.map(child => ({
@@ -831,6 +954,7 @@ async function executeRun(
         stopReason: 'error',
         updatedAt: finishedAt,
         finishedAt,
+        usage: runUsage,
         error: { node: 'run_workflow', message, checkpointPath },
       }
       try {
@@ -840,6 +964,7 @@ async function executeRun(
           runId,
           stopReason: 'error',
           finishedAt,
+          usage: runUsage,
           ...(runMeta.parentRunId !== undefined ? { parentRunId: runMeta.parentRunId } : {}),
           error: { node: 'run_workflow', message, checkpointPath },
         })
@@ -852,6 +977,21 @@ async function executeRun(
     }
   } finally {
     clearRunTimer()
+    if (ownsProjectLocks) {
+      for (const project of [...projectLocks.leases.keys()]) {
+        try { await refreshProjectMarker(workspaceRoot, project, flowId, runId) } catch { /* best effort */ }
+        const lease = projectLocks.leases.get(project)
+        if (lease !== undefined) {
+          try { await lease.release() } catch { /* best effort */ }
+        }
+      }
+      projectLocks.leases.clear()
+      projectLocks.pending.clear()
+    } else {
+      for (const project of acquiredProjects) {
+        try { await refreshProjectMarker(workspaceRoot, project, flowId, runId) } catch { /* best effort */ }
+      }
+    }
   }
 }
 

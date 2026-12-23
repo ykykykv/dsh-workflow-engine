@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { StopReason } from '../types.ts'
+import type { AgentUsage, StopReason } from '../types.ts'
 import { atomicWriteFile } from './checkpoint.ts'
 
 export type RunStatus = 'running' | StopReason
@@ -32,6 +32,13 @@ export interface SubflowVisitMeta {
   history?: Array<{ runId: string; generation: number; status?: RunStatus; reason?: string }>
 }
 
+export interface RunArtifact {
+  path: string
+  sha256: string
+  bytes: number
+  modifiedAt: string
+}
+
 export interface RunMetadata {
   flowId: string
   runId: string
@@ -48,6 +55,9 @@ export interface RunMetadata {
   internal?: boolean
   transcriptManifest?: TranscriptEntry[]
   outputs?: RunOutput[]
+  artifacts?: RunArtifact[]
+  artifactsTruncated?: boolean
+  usage?: AgentUsage
   error?: { node: string; message: string; checkpointPath?: string }
   checkpointPath?: string
   subflows?: Record<string, SubflowVisitMeta>
@@ -64,6 +74,9 @@ export interface RunSummary {
   resultKeys?: string[]
   resultDigest?: string
   outputs?: RunOutput[]
+  artifacts?: RunArtifact[]
+  artifactsTruncated?: boolean
+  usage?: AgentUsage
   error?: { node: string; message: string; checkpointPath?: string }
   children?: Array<{
     parentFlow?: string

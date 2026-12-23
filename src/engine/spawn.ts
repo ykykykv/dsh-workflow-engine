@@ -16,14 +16,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type Message } from '@deepseek-ai/dsh-llm'
 import type { SessionId, Session } from '@deepseek-ai/dsh-session'
-import type { AgentConfig, SandboxMode } from '../types.ts'
+import type { AgentConfig, AgentUsage, SandboxMode } from '../types.ts'
 import { importFresh } from './import-fresh.ts'
 import { buildSessionMeta } from './session-meta.ts'
 import { resolveAgentPolicy, type AgentPolicyDefaults } from './policy.ts'
+import { engineMetadataDenial, workspaceWriteDenial } from './access.ts'
 import { attachStructuredOutput, type StructuredAttachment } from './structured.ts'
 import { mountPreset, type AgentPresetsLike } from './preset-mount.ts'
 import { SessionRegistry } from './session-registry.ts'
 import { lastAssistantTextFromEvents } from './text-extract.ts'
+import { sessionUsage, subtractUsage, zeroUsage } from './usage.ts'
 
 /** Minimal systemPrompt surface (plain type, cast via unknown: Context may or may
  * not be augmented with `systemPrompt` depending on the installed seam set). */
@@ -56,6 +58,8 @@ export interface SpawnResult {
   ok: boolean
   value?: unknown
   error?: string
+  /** Token usage delta attributable to this call (when the session reports it). */
+  usage?: AgentUsage
 }
 
 /** Brand a plain string as a SessionId (ids are minted as UUIDs by the registry
@@ -81,6 +85,7 @@ export interface AgentRunnerOptions extends AgentPolicyDefaults {
 export class AgentRunner {
   private readonly live = new Map<string, LiveAgent>()
   private readonly sessions: SessionRegistry
+  private readonly usageBefore = new Map<string, AgentUsage>()
 
   constructor(
     private readonly ctx: Context,
@@ -162,16 +167,17 @@ export class AgentRunner {
     }
     try {
       const d = await this.drive(handle.handle.agent, call.taskText, call.signal, call.timeoutMs)
-      if (!d.ok) return { ok: false, error: d.error ?? 'agent run aborted' }
+      const usage = sessionUsage(handle.handle.agent.session)
+      if (!d.ok) return { ok: false, error: d.error ?? 'agent run aborted', usage }
       if (call.structured) {
         const cap = handle.structured?.captured()
-        if (cap === undefined) return { ok: false, error: 'structured output not captured' }
-        return { ok: true, value: cap.value }
+        if (cap === undefined) return { ok: false, error: 'structured output not captured', usage }
+        return { ok: true, value: cap.value, usage }
       }
       const text = finalAssistantText(handle.handle.agent.session)
-      return { ok: true, value: text }
+      return { ok: true, value: text, usage }
     } catch (error) {
-      return { ok: false, error: messageOf(error) }
+      return { ok: false, error: messageOf(error), usage: sessionUsage(handle.handle.agent.session) }
     } finally {
       await this.maybeExport(call.agentId, call.config, handle.handle.agent.session)
       try { await handle.handle.dispose() } catch { /* best-effort */ }
@@ -199,12 +205,21 @@ export class AgentRunner {
       }
       this.live.set(call.agentId, live)
     }
+    if (!this.usageBefore.has(call.agentId)) {
+      this.usageBefore.set(call.agentId, sessionUsage(live.handle.agent.session))
+    }
+    const before = this.usageBefore.get(call.agentId) ?? zeroUsage()
     try {
       const d = await this.drive(live.handle.agent, call.taskText, call.signal, call.timeoutMs)
-      if (!d.ok) return { ok: false, error: d.error ?? 'agent run aborted' }
-      return { ok: true, value: finalAssistantText(live.handle.agent.session) }
+      const after = sessionUsage(live.handle.agent.session)
+      this.usageBefore.set(call.agentId, after)
+      const usage = subtractUsage(after, before)
+      if (!d.ok) return { ok: false, error: d.error ?? 'agent run aborted', usage }
+      return { ok: true, value: finalAssistantText(live.handle.agent.session), usage }
     } catch (error) {
-      return { ok: false, error: messageOf(error) }
+      const after = sessionUsage(live.handle.agent.session)
+      this.usageBefore.set(call.agentId, after)
+      return { ok: false, error: messageOf(error), usage: subtractUsage(after, before) }
     }
   }
 
@@ -225,6 +240,31 @@ export class AgentRunner {
       const presets = this.ctx.get('agentPresets') as AgentPresetsLike | undefined
       if (presets !== undefined) {
         await mountPreset(presets, agentCtx, presetId)
+      }
+      const toolScope = (agentCtx as unknown as {
+        tools?: {
+          restrict?(filter: { allow?: readonly string[]; deny?: readonly string[] }): unknown
+          guard?(guard: (execution: { name: string; arguments?: unknown }) => string | { reason: string } | undefined): unknown
+        }
+      }).tools
+      if (call.config.allowTools !== undefined || call.config.denyTools !== undefined) {
+        try {
+          toolScope?.restrict?.({
+            ...(call.config.allowTools === undefined ? {} : { allow: call.config.allowTools }),
+            ...(call.config.denyTools === undefined ? {} : { deny: call.config.denyTools }),
+          })
+        } catch (error) {
+          throw new Error(`agent ${call.agentId}: invalid allowTools/denyTools: ${messageOf(error)}`)
+        }
+      }
+      if (call.config.workspaceWriteRoots !== undefined) {
+        const writeBase = this.workspaceDir(call.agentId)
+        const roots = call.config.workspaceWriteRoots
+        toolScope?.guard?.(execution => workspaceWriteDenial(execution.name, execution.arguments, writeBase, roots))
+      }
+      if (this.options.memberCwd !== undefined) {
+        const sharedBase = this.options.memberCwd
+        toolScope?.guard?.(execution => engineMetadataDenial(execution.name, execution.arguments, sharedBase))
       }
       // ② persona + prompt sections.
       scope.systemPrompt.section({ name: 'persona', order: 0, text: call.config.persona ?? '' })

@@ -41,6 +41,12 @@ lib/
 /compat-child-parallel-pause/
 /compat-child-parallel-pause-child/
 /compat-shared-workspace/
+/compat-tool-policy/
+/compat-sandbox-command/
+/compat-returns/
+/compat-project-lock/
+/compat-token-budget/
+/compat-parallel-shared/
 /compat-child-agent/
 /dynamic-plan/
 /dynamic-supervisor/

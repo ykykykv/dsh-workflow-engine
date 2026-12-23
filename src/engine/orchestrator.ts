@@ -16,6 +16,8 @@ export interface AgentRunOutcome {
   store?: string
   value?: unknown
   error?: string
+  /** Stop the run without applying onError retry/continue/goto. */
+  fatal?: boolean
 }
 
 /** Result of one `code` node execution. */
@@ -81,7 +83,7 @@ export type StepSignal =
   | { kind: 'paused' }
   | { kind: 'cancelled' }
   | { kind: 'error'; node: string; message: string }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; node?: string }
 
 export interface OrchestratorResult {
   stopReason: 'completed' | 'paused' | 'cancelled' | 'failed' | 'error'
@@ -201,11 +203,12 @@ export async function runOrchestrator(
     const onErrorRetry = node.onError?.kind === 'retry' ? node.onError.max : undefined
     const defRetry = onErrorRetry ?? (node.kind === 'decision' ? (node.retry ?? 3) : 1)
     let last: AgentRunOutcome = { ok: false, error: 'unknown' }
-    for (let attempt = 0; attempt <= defRetry; attempt++) {
-      const outcome = await run.hooks.runAgent(node, taskText)
-      last = outcome
-      if (outcome.ok) return outcome
-      if (run.hooks.isRunPaused?.()) break // run budget fired: stop retrying, pause wins
+  for (let attempt = 0; attempt <= defRetry; attempt++) {
+    const outcome = await run.hooks.runAgent(node, taskText)
+    last = outcome
+    if (outcome.ok) return outcome
+    if (outcome.fatal === true) break
+    if (run.hooks.isRunPaused?.()) break // run budget fired: stop retrying, pause wins
     }
     return last
   }
@@ -241,7 +244,7 @@ export async function runOrchestrator(
       case 'break':
         return { kind: 'break' }
       case 'fail':
-        return { kind: 'failed', message: node.message }
+        return { kind: 'failed', message: node.message, node: nodeId }
       case 'set': {
         for (const [key, tpl] of Object.entries(node.assign)) {
           run.state[key] = coerceScalar(renderTemplate(tpl, env(run), run.hooks.readers))
@@ -271,6 +274,7 @@ export async function runOrchestrator(
           return { kind: 'ok' }
         }
         if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
+        if (outcome.fatal === true) return { kind: 'failed', message: outcome.error ?? `node ${nodeId} failed`, node: nodeId }
         return handleFailure(run, node, nodeId, outcome, 'agent')
       }
       case 'decision': {
@@ -278,6 +282,7 @@ export async function runOrchestrator(
         run.lastNodeId = nodeId
         if (!outcome.ok) {
           if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
+          if (outcome.fatal === true) return { kind: 'failed', message: outcome.error ?? `node ${nodeId} failed`, node: nodeId }
           return handleFailure(run, node, nodeId, outcome, 'agent')
         }
         if (outcome.store !== undefined) run.state[outcome.store] = outcome.value
@@ -312,7 +317,7 @@ export async function runOrchestrator(
         run.lastNodeId = nodeId
         if (!outcome.ok) {
           if (run.hooks.isRunPaused?.()) return { kind: 'paused' }
-          if (outcome.fatal === true) return { kind: 'failed', message: outcome.error ?? `node ${nodeId} failed` }
+        if (outcome.fatal === true) return { kind: 'failed', message: outcome.error ?? `node ${nodeId} failed`, node: nodeId }
           return handleFailure(run, node, nodeId, outcome, 'code')
         }
         if (outcome.patch !== undefined) {
@@ -379,6 +384,8 @@ export async function runOrchestrator(
         if (run.hooks.isRunPaused?.() || signals.some(s => s.kind === 'paused')) return { kind: 'paused' }
         const err = signals.find(s => s.kind === 'error')
         if (err) return err
+        const failed = signals.find(s => s.kind === 'failed')
+        if (failed) return failed
         if (signals.some(s => s.kind === 'break')) return { kind: 'break' }
         run.lastNodeId = nodeId
         return { kind: 'ok' }
@@ -431,7 +438,10 @@ export async function runOrchestrator(
             const chosen: (string | FlowNode)[] = Array.isArray(raw) ? raw : [raw]
             run.stack.push({ type: 'seq', refs: chosen, index: 0, checkpoint: false, scope: `${nodeId}__${takeThen ? 'then' : 'else'}` })
           } else if (node.kind === 'loop') {
-            run.stack.push({ type: 'loop', body: node.body, iter: 0, maxIter: node.maxIter, until: node.until, scope: `${nodeId}__body` })
+      run.stack.push({
+        type: 'loop', body: node.body, iter: 0, maxIter: node.maxIter, until: node.until,
+        onExhausted: node.onExhausted, scope: `${nodeId}__body`,
+      })
           } else if (node.kind === 'map') {
             const items = getPath(run.state, node.items)
             if (!Array.isArray(items)) return { kind: 'error', node: node.items, message: 'map items is not an array' }
@@ -458,7 +468,14 @@ export async function runOrchestrator(
       }
       if (top.type === 'loop') {
         if (top.until !== undefined && evalPredicate(top.until, env(run), run.hooks.readers)) { run.stack.pop(); continue }
-        if (top.iter >= top.maxIter) { run.stack.pop(); continue }
+        if (top.iter >= top.maxIter) {
+          if (top.onExhausted === 'fail') {
+            const loopNode = top.scope?.replace(/__body$/, '') ?? 'loop'
+            return { kind: 'failed', message: `loop ${loopNode} exhausted after ${top.maxIter} iterations`, node: loopNode }
+          }
+          run.stack.pop()
+          continue
+        }
         top.iter++
         run.hooks.onPhase(`loop#${top.iter}`)
         run.stack.push({ type: 'seq', refs: top.body, index: 0, checkpoint: true, scope: top.scope })
@@ -485,7 +502,7 @@ export async function runOrchestrator(
     case 'cancelled':
       return { stopReason: 'cancelled', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state }
     case 'failed':
-      return { stopReason: 'failed', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state, error: { node: 'fail', message: signal.message } }
+    return { stopReason: 'failed', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state, error: { node: signal.node ?? 'fail', message: signal.message } }
     case 'error':
       return { stopReason: 'error', lastNodeId: root.lastNodeId, stack: root.stack, state: root.state, error: signal }
   }

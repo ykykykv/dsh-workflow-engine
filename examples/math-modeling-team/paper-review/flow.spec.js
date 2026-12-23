@@ -7,6 +7,13 @@ export default {
     draftSummary: { type: 'string' },
     audit: { type: 'json' },
     summary: { type: 'string' },
+    stageStatus: { type: 'string' },
+    issues: { type: 'array', element: { type: 'string' } },
+  },
+  returns: {
+    stageStatus: { type: 'string', required: true },
+    summary: { type: 'string', required: true },
+    issues: { type: 'array', element: { type: 'string' }, required: true },
   },
   sharedWorkspace: '{state.projectDir}',
   defaults: { timeoutMs: 600000, runTimeoutMs: 0 },
@@ -14,7 +21,7 @@ export default {
   entry: 'start',
   nodes: {
     start: { kind: 'sequence', nodes: ['loop', 'finish'] },
-    loop: { kind: 'loop', until: "audit.verdict=='accept'", maxIter: 3, body: ['write', 'review'] },
+    loop: { kind: 'loop', until: "audit.verdict=='accept'", maxIter: 3, onExhausted: 'continue', body: ['write', 'review'] },
     write: {
       kind: 'agent',
       agent: 'writer',
@@ -52,6 +59,9 @@ export default {
       },
       store: 'audit',
     },
-    finish: { kind: 'set', assign: { summary: '{audit.summary}' } },
+    finish: {
+      kind: 'code',
+      run: "const a = state.audit ?? {}; return { patch: { stageStatus: a.verdict==='accept' ? 'passed' : 'maxIterations', summary: typeof a.summary==='string' ? a.summary : '', issues: Array.isArray(a.issues) ? a.issues : [] } }",
+    },
   },
 }

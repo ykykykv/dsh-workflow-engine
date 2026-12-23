@@ -7,13 +7,21 @@ export default {
     problemSummary: { type: 'string' },
     infoSummary: { type: 'string' },
     summary: { type: 'string' },
+    scoutCheck: { type: 'json' },
+    stageStatus: { type: 'string' },
+    issues: { type: 'array', element: { type: 'string' } },
+  },
+  returns: {
+    stageStatus: { type: 'string', required: true },
+    summary: { type: 'string', required: true },
+    issues: { type: 'array', element: { type: 'string' }, required: true },
   },
   sharedWorkspace: '{state.projectDir}',
   defaults: { timeoutMs: 600000, runTimeoutMs: 0 },
   onError: { kind: 'abort' },
   entry: 'start',
   nodes: {
-    start: { kind: 'sequence', nodes: ['analyze', 'research', 'synthesize'] },
+    start: { kind: 'sequence', nodes: ['analyze', 'research', 'synthesize', 'check', 'finish'] },
     analyze: {
       kind: 'agent',
       agent: 'problemAnalyst',
@@ -42,6 +50,21 @@ export default {
 导师指导：{state.guidance}
 完成后返回不超过 1200 字的中文摘要。`,
       store: 'summary',
+    },
+    check: {
+      kind: 'command',
+      run: process.execPath,
+      args: ['-e', 'const fs=require("fs");const p=process.env.WFE_SCOUT_FILE;if(!fs.existsSync(p)||fs.statSync(p).size===0)process.exit(1);console.log("ok")'],
+      cwd: '{state.projectDir}',
+      env: { WFE_SCOUT_FILE: '{state.projectDir}/01-scout.md' },
+      parse: 'text',
+      store: 'scoutCheck',
+      timeoutMs: 10000,
+      optional: true,
+    },
+    finish: {
+      kind: 'code',
+      run: "const ok = state.scoutCheck === 'ok'; return { patch: { stageStatus: ok ? 'passed' : 'maxIterations', issues: ok ? [] : ['01-scout.md missing or empty'] } }",
     },
   },
 }

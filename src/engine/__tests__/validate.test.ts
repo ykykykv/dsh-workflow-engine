@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateFlowSpec, validateAgents, assertSafeId } from '../validate.ts'
+import { validateFlowSpec, validateAgents, assertSafeId, validateStateAgainstShape } from '../validate.ts'
 import { defaultReaders } from '../readers.ts'
 import type { AgentConfig, FlowSpec } from '../../types.ts'
 
@@ -28,6 +28,58 @@ describe('validate', () => {
     const r = validateFlowSpec(spec, agents, {}, readers)
     expect(r.ok).toBe(false)
     expect(r.errors.join('; ')).toContain('unknown agent')
+  })
+  it('rejects a non-positive token budget', () => {
+    const spec: FlowSpec = { ...base, defaults: { maxTokens: 0 } }
+    const r = validateFlowSpec(spec, agents, {}, readers)
+    expect(r.ok).toBe(false)
+    expect(r.errors.join('; ')).toContain('defaults.maxTokens')
+  })
+  it('validates a returns contract against the final state', () => {
+    const shape = {
+      stageStatus: { type: 'string' as const, required: true },
+      issues: { type: 'array' as const, element: { type: 'string' as const }, required: true },
+    }
+    expect(validateStateAgainstShape({ stageStatus: 'passed', issues: [] }, shape).ok).toBe(true)
+    const missing = validateStateAgainstShape({ stageStatus: 'passed' }, shape)
+    expect(missing.ok).toBe(false)
+    expect(missing.errors.join('; ')).toContain('missing required state field "issues"')
+    const wrongElement = validateStateAgainstShape({ stageStatus: 'passed', issues: [1] }, shape)
+    expect(wrongElement.ok).toBe(false)
+    expect(wrongElement.errors.join('; ')).toContain('state.issues[0]: expected string')
+  })
+  it('validates inline node fields', () => {
+    const command: FlowSpec = {
+      ...base,
+      state: {},
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'sequence',
+          nodes: [{ kind: 'command', run: process.execPath, sandbox: 'bogus' as never }],
+        },
+      },
+    }
+    const commandResult = validateFlowSpec(command, {}, {}, readers)
+    expect(commandResult.ok).toBe(false)
+    expect(commandResult.errors.join('; ')).toContain('sandbox')
+
+    const loop: FlowSpec = {
+      ...base,
+      state: {},
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'loop',
+          maxIter: 1,
+          onExhausted: 'bogus' as never,
+          body: [{ kind: 'set', assign: { x: '1' } }],
+        },
+      },
+    }
+    const loopResult = validateFlowSpec(loop, {}, {}, readers)
+    expect(loopResult.ok).toBe(false)
+    expect(loopResult.errors.join('; ')).toContain('onExhausted')
   })
   it('rejects a loop without maxIter', () => {
     const spec: FlowSpec = {

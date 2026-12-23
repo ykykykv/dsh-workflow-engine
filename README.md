@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.31
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.31
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.32
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.32
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.31.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.32.tgz
 ```
 
 Verify the row is composed:
@@ -123,8 +123,8 @@ plugin config > defaults). They apply to parent and child runs.
 
 A flow is a directory with two JS data modules plus optional bundle files:
 
-- `agents.js` — `export const agents = { <id>: { id, persona | personaRef, model: { provider, model }, memory: 'session'|'none', tools?, skills?, sandbox?, promptSections?, presetId? } }`
-- `flow.spec.js` — `export default { name, state, defaults?, onError?, outputs?, sharedWorkspace?, entry, nodes }`
+- `agents.js` — `export const agents = { <id>: { id, persona | personaRef, model: { provider, model }, memory: 'session'|'none', tools?, skills?, allowTools?, denyTools?, workspaceWriteRoots?, sandbox?, promptSections?, presetId? } }`
+- `flow.spec.js` — `export default { name, state, defaults?, returns?, onError?, outputs?, sharedWorkspace?, entry, nodes }`
 - `personas/<name>.md` — shared persona text for `personaRef: '<name>'` (tried as `.md`, `.markdown`, `.txt`).
 - `code/<name>.mjs` — bodies for `code` nodes (`{ module: './code/<name>.mjs' }`).
 
@@ -242,9 +242,91 @@ The template is rendered once at run start from the initial (or resumed) state w
 created if needed. All member agents of that run then get that directory as their
 session cwd. With the normal `workspace-write` sandbox this permits file tools and
 processes to write inside the shared project directory without
-`danger-full-access`; all agents in the run can write the same directory, so use
-role-specific files and careful prompts. Without `sharedWorkspace` the per-agent
-isolation described above still applies.
+`danger-full-access`. The resolved path (including symlinks) must stay inside the
+session workspace. A run that owns a shared project holds
+`.dsh-workflow-project.lock`; a concurrent run for the same directory is rejected
+instead of silently overwriting files. A run acquires the lock for any
+resolved shared path not already held by an ancestor; child flows reuse the
+ancestor lock for the same path and acquire a different path if needed. Declare
+the project directory on the top-level flow when the lock must cover the whole
+run. Without `sharedWorkspace` the per-agent isolation described above still applies.
+
+### Capability and write boundaries
+
+`sharedWorkspace` shares the directory, not unlimited authority. Per-agent
+policies narrow both tools and writes:
+
+```js
+// agents.js
+research: {
+  // ... persona/model/memory
+  allowTools: ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep'],
+  denyTools: ['pwsh'],
+  // relative to the agent cwd; files, directories, or simple globs
+  workspaceWriteRoots: ['research/proposal-*.md'],
+}
+```
+
+- `allowTools` / `denyTools` are applied to the agent's inherited tool set
+  (preset and ancestor tools) using DSH's scoped tool filter. Per-agent tool
+  plugins loaded by `AgentConfig.tools` are the agent's own contributions and
+  are not removed by this inherited filter. Every `allowTools` name must be
+  inherited; an unknown name fails agent materialization (DSH's contract).
+- `workspaceWriteRoots` is enforced by a tool guard for `write`, `edit`,
+  `apply_patch`, and `str_replace_editor`. Process tools (`pwsh`, `bash`,
+  `run_code`, etc.) are denied for that agent because a process can bypass a
+  file-tool path guard. Use a sandboxed `command` node when generated code must
+  run. Delegation tools (`run_workflow`, `workflow`, `subagent`,
+  `subagent_fork`) are also denied while roots are enforced. An empty
+  `workspaceWriteRoots: []` means no file writes are allowed. Existing symlink/
+  junction targets are resolved before matching; keep the session workspace-write
+  sandbox as the OS-level backstop.
+- Shared-workspace agents also get a file-tool guard protecting the engine's
+  `.dsh-workflow-*` lock/marker files. This guard covers file tools; allowed shell
+  tools remain governed by the session sandbox.
+- Agents without a write policy can still be narrowed to read-only tools
+  (`allowTools: ['read', 'glob', 'grep']`).
+
+The math-modeling team examples give every role its own output paths and
+tool list. The code agent writes `solution/` while the verifier writes only
+`04-code.md`; reviewers write only `paper/review-*.md`.
+
+### Stage contracts, loop exhaustion and budgets
+
+`flow.spec.js` may declare a final-state contract:
+
+```js
+returns: {
+  stageStatus: { type: 'string', required: true }, // passed | maxIterations
+  summary: { type: 'string', required: true },
+  issues: { type: 'array', element: { type: 'string' }, required: true },
+}
+```
+
+After a completed run the engine validates this shape (a missing/invalid field
+turns the run into an error). A team flow can therefore expose a stable
+`stageStatus`/`summary`/`issues` interface and the outer gate or dynamic advisor
+reads only that interface, not private fields such as `audit.ok` or
+`moderator.consensus`.
+
+`loop.onExhausted: 'fail'` returns a failed run when `maxIter` is reached without
+the `until` condition; the default `'continue'` preserves the old behavior and
+lets the wrapping flow record `stageStatus: 'maxIterations'`.
+
+Per-flow controls:
+
+- `defaults.maxTokens` is a hard run-level token budget across member-agent calls;
+  an over-budget call fails the run with `token budget exceeded`. Child flows
+  track their own budget.
+- DSH token usage (input/output/cache totals) is accumulated in `run.json` and
+  `summaries/<runId>.json` under `usage`; each child stage run records its own
+  usage.
+- A completed run with `sharedWorkspace` records a deterministic `artifacts`
+  manifest (relative path, SHA-256, bytes, mtime) in `run.json` and its summary.
+  Engine lock/metadata files and `.git`/`node_modules` are excluded. This is a
+  snapshot, not a content-addressed artifact store: it makes a stage's state
+  inspectable but does not automatically invalidate later reviews. Snapshot
+  failures are logged without turning a completed run into an error.
 
 ### Deterministic `command` nodes
 
@@ -274,6 +356,13 @@ ledger: {
 - `timeoutMs` defaults to 5s (clamped by the plugin); the child is killed on timeout,
   cancellation, or a run-budget pause. stdout/stderr are each capped at 1 MiB.
 - A non-zero exit is a node error (honors `onError`); the message includes the stderr tail.
+- `sandbox: 'workspace-write' | 'read-only'` runs the command through the DSH
+  process sandbox (`ctx.sandbox.confine`) instead of as a trusted host child;
+  `workspaceRoot` is the shared workspace (or the node's `cwd`). Omit `sandbox`
+  only for trusted, flow-authored commands; generated code from an agent must use
+  a sandbox (the team `code-verify` flow does this for `solution/solve.py`). If a
+  backend reports partial enforcement (notably Windows ACL), the run log reports
+  the enforcement level.
 - **Idempotency**: resume is at-least-once, so a command with external side effects must dedupe by
   `DSH_WORKFLOW_IDEMPOTENCY_KEY` (default `<flowId>:<runId>:<nodeId>`, override with
   `idempotencyKey`). The child also gets `DSH_WORKFLOW_FLOW_ID`, `DSH_WORKFLOW_RUN_ID`,
@@ -382,7 +471,7 @@ The reusable team capability flows live in `examples/math-modeling-team/`:
 | team flow | internal static structure | main artifact |
 |---|---|---|
 | `scout` | problem analyst → information researcher → synthesizer | `01-scout.md` |
-| `research-team` | three proposers → critic → moderator, consensus loop (max 3) | `02-research.md` |
+| `research-team` | three proposers in parallel → critic → moderator, consensus loop (max 3) | `02-research.md` |
 | `math-audit` | modeler ↔ auditor loop until `audit.ok` (max 4) | `03-math.md`, `03-audit.md` |
 | `code-verify` | implementer → Python run → verifier loop until `audit.ok` (max 3) | `solution/solve.py`, `solution/results.json`, `04-code.md` |
 | `paper-review` | writer ↔ reviewer loop until `accept` (max 3) | `paper/paper.md`, `paper/review-<round>.md` |
@@ -438,8 +527,9 @@ Run directories created under the session workspace:
 
 - `run.json` is written at run start and on every pause/resume/terminal transition. It records
   `status`, `attempt`, timestamps, parent/child linkage, the child-run invocation/generation
-  mapping, transcript manifest, outputs and error. Resume/scheduling use it; it stays inside the
-  run directory.
+  mapping, transcript manifest, outputs, `usage` (accumulated agent token usage), `artifacts`
+  (shared-workspace snapshot) and error. Resume/scheduling use it; it stays inside the run
+  directory.
 - `summary.json` lives in `<flow>/summaries/<runId>.json` so it survives checkpoint/run-directory
   cleanup. It is written for terminal outcomes and contains a small `result` (results over 64 KiB
   are stored with `resultTruncated`, top-level keys and a SHA-256 digest), outputs, children and
@@ -462,12 +552,23 @@ node scripts/prune-runs.mjs --workspace <workspace> [--flow <name>] \
   `run.json` are skipped. DSH has no session-delete API in 0.2.x/0.3.0; hidden member session
   records and projection caches remain user-managed.
 
+Shared modeling project directories are a separate lifecycle. `prepare` scripts write
+`.dsh-workflow-project.json`; clean only engine-marked projects with a dry-run-first command:
+
+```sh
+node scripts/prune-projects.mjs --root <workspace> --keep-days 30 [--flow <name>] [--apply]
+```
+
+Directories without the marker are never touched, projects holding the live
+`.dsh-workflow-project.lock` or whose marked run is still `running`/`paused` are
+protected, and `outputs/`/run directories are outside its scope.
+
 ## Consumer verification (release gate)
 
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.31.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.32.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"

@@ -17,6 +17,9 @@ export default {
     codeResult: { type: 'json' },
     paperResult: { type: 'json' },
   },
+  returns: {
+    status: { type: 'string', required: true },
+  },
   sharedWorkspace: '{state.projectDir}',
   defaults: { timeoutMs: 600000, runTimeoutMs: 3600000 },
   onError: { kind: 'abort' },
@@ -44,11 +47,11 @@ export default {
 你可以读取项目目录里的实际产物，但不能只凭记忆判断完成情况。
 
 已有阶段结果：
-- scout: {state.scoutResult.summary}
-- research: consensus={state.researchResult.moderator.consensus}, summary={state.researchResult.moderator.summary}, issues={state.researchResult.moderator.issues}
-- math: ok={state.mathResult.audit.ok}, summary={state.mathResult.audit.summary}, issues={state.mathResult.audit.issues}
-- code: ok={state.codeResult.audit.ok}, summary={state.codeResult.audit.summary}, issues={state.codeResult.audit.issues}
-- paper: verdict={state.paperResult.audit.verdict}, summary={state.paperResult.audit.summary}, issues={state.paperResult.audit.issues}
+    - scout: status={state.scoutResult.stageStatus}, summary={state.scoutResult.summary}, issues={state.scoutResult.issues}
+    - research: status={state.researchResult.stageStatus}, summary={state.researchResult.summary}, issues={state.researchResult.issues}
+    - math: status={state.mathResult.stageStatus}, summary={state.mathResult.summary}, issues={state.mathResult.issues}
+    - code: status={state.codeResult.stageStatus}, summary={state.codeResult.summary}, issues={state.codeResult.issues}
+    - paper: status={state.paperResult.stageStatus}, summary={state.paperResult.summary}, issues={state.paperResult.issues}
 
 每个能力流程内部已经包含多 agent 讨论/审核循环。你只选择阶段级 action：
 scout（题目分析/检索/汇总）、research（方案讨论）、math（建模/数学审核）、code（实现/运行/验收）、paper（写作/审稿）、stop。
@@ -59,8 +62,8 @@ scout（题目分析/检索/汇总）、research（方案讨论）、math（建�
 3. math 结果不存在：选择 math。
 4. code 结果不存在：选择 code。
 5. paper 结果不存在：选择 paper。
-6. 如果 paper 的 verdict 是 accept，且 research consensus、math ok、code ok 都为 true：选择 stop。
-7. 否则选择最上游仍未通过/缺失的阶段：research consensus 为 false -> research；math ok 为 false -> math；code ok 为 false -> code；paper verdict 不是 accept -> paper。只在该阶段内部的能力流程返回失败/达到上限时重新调用它。
+6. 如果 paper 的 stageStatus 是 passed，且 scout/research/math/code 的 stageStatus 都是 passed：选择 stop。
+7. 否则选择最上游 stageStatus 不是 passed（或缺失）的阶段。只在该阶段内部的能力流程返回失败/达到上限时重新调用它。
 
 给下一阶段的 guidance 要精炼（不超过 600 字），包含需要修复的具体问题；不要要求 research/math 阶段编写或运行大规模代码。
 返回 action、reason、guidance。`,

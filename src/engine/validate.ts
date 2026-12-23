@@ -135,6 +135,24 @@ function validateStateField(key: string, f: StateFieldSpec, errors: string[]): v
   }
 }
 
+function validateValueAgainstField(value: unknown, field: StateFieldSpec, path: string, errors: string[]): void {
+  switch (field.type) {
+    case 'string': if (typeof value !== 'string') errors.push(`${path}: expected string`); break
+    case 'number': if (typeof value !== 'number' || Number.isNaN(value)) errors.push(`${path}: expected number`); break
+    case 'boolean': if (typeof value !== 'boolean') errors.push(`${path}: expected boolean`); break
+    case 'array':
+      if (!Array.isArray(value)) {
+        errors.push(`${path}: expected array`)
+      } else if (field.element !== undefined) {
+        for (let i = 0; i < value.length; i++) {
+          validateValueAgainstField(value[i], field.element, `${path}[${i}]`, errors)
+        }
+      }
+      break
+    case 'json': break
+  }
+}
+
 function validateInputAgainstShape(input: unknown, shape: Record<string, StateFieldSpec>, errors: string[]): void {
   if (input === undefined || input === null) {
     const missing = Object.entries(shape).filter(([, f]) => f.required).map(([k]) => k)
@@ -152,14 +170,18 @@ function validateInputAgainstShape(input: unknown, shape: Record<string, StateFi
       if (f.required) errors.push(`input: missing required state field "${key}"`)
       continue
     }
-    switch (f.type) {
-      case 'string': if (typeof v !== 'string') errors.push(`input.${key}: expected string`); break
-      case 'number': if (typeof v !== 'number' || Number.isNaN(v)) errors.push(`input.${key}: expected number`); break
-      case 'boolean': if (typeof v !== 'boolean') errors.push(`input.${key}: expected boolean`); break
-      case 'array': if (!Array.isArray(v)) errors.push(`input.${key}: expected array`); break
-      case 'json': break
-    }
+    validateValueAgainstField(v, f, `input.${key}`, errors)
   }
+}
+
+/** Validate a final state object against a `returns` state shape. */
+export function validateStateAgainstShape(
+  state: unknown,
+  shape: Record<string, StateFieldSpec>,
+): ValidationResult {
+  const errors: string[] = []
+  validateInputAgainstShape(state, shape, errors)
+  return { ok: errors.length === 0, errors: errors.map(message => message.replace(/^input/, 'state')) }
 }
 
 /** Validate a full flow + agents (+ optional input). */
@@ -190,6 +212,13 @@ export function validateFlowSpec(
       if (err !== null) errors.push(`spec.sharedWorkspace: ${err}`)
     }
   }
+  if (spec.returns !== undefined) {
+    if (spec.returns === null || typeof spec.returns !== 'object' || Array.isArray(spec.returns)) {
+      errors.push('spec.returns must be a state shape object')
+    } else {
+      for (const [k, f] of Object.entries(spec.returns)) validateStateField(k, f, errors)
+    }
+  }
 
   // state shape
   if (spec.state === null || typeof spec.state !== 'object') {
@@ -209,6 +238,10 @@ export function validateFlowSpec(
   }
   if (spec.defaults?.transcript !== undefined && spec.defaults.transcript !== 'none' && spec.defaults.transcript !== 'run') {
     errors.push("spec.defaults.transcript must be 'none' or 'run'")
+  }
+  if (spec.defaults?.maxTokens !== undefined
+    && (typeof spec.defaults.maxTokens !== 'number' || !Number.isFinite(spec.defaults.maxTokens) || spec.defaults.maxTokens <= 0)) {
+    errors.push('spec.defaults.maxTokens must be a positive number')
   }
 
   // entry exists
@@ -264,6 +297,9 @@ export function validateFlowSpec(
       case 'loop':
         if (!Number.isInteger(node.maxIter) || node.maxIter < 1) {
           errors.push(`node ${id}: loop requires a positive integer maxIter`)
+        }
+        if (node.onExhausted !== undefined && node.onExhausted !== 'continue' && node.onExhausted !== 'fail') {
+          errors.push(`node ${id}: onExhausted must be 'continue' or 'fail'`)
         }
         if (node.until !== undefined) checkPred(node.until, readers, `node ${id}.until`)
         for (const r of node.body) checkRefs(id, r)
@@ -326,6 +362,9 @@ export function validateFlowSpec(
           && (!Array.isArray(node.dependencies) || !node.dependencies.every(dep => typeof dep === 'string' && dep !== ''))) {
           errors.push(`node ${id}: command.dependencies must be an array of non-empty paths`)
         }
+        if (node.sandbox !== undefined && node.sandbox !== 'read-only' && node.sandbox !== 'workspace-write') {
+          errors.push(`node ${id}: sandbox must be 'read-only' or 'workspace-write'`)
+        }
         if (node.onError !== undefined) validateOnError(node.onError, errors)
         break
       }
@@ -347,6 +386,9 @@ export function validateFlowSpec(
       }
       default:
         errors.push(`node ${id}: unknown node kind`)
+    }
+    for (const ref of childRefs(node)) {
+      if (typeof ref !== 'string') validateNode(`${id} (inline)`, ref)
     }
   }
 
@@ -470,6 +512,12 @@ export function validateAgents(agents: Record<string, AgentConfig>): ValidationR
         errors.push(`agent ${id}: skills must be an array of absolute folder paths`)
       } else if (!a.skills.every(s => isAbsolute(s))) {
         errors.push(`agent ${id}: skills entries must be absolute paths`)
+      }
+    }
+    for (const field of ['allowTools', 'denyTools', 'workspaceWriteRoots'] as const) {
+      const value = a[field]
+      if (value !== undefined && (!Array.isArray(value) || !value.every(item => typeof item === 'string' && item !== ''))) {
+        errors.push(`agent ${id}: ${field} must be an array of non-empty strings`)
       }
     }
     if (!a.model || typeof a.model !== 'object' || typeof a.model.provider !== 'string' || typeof a.model.model !== 'string') {

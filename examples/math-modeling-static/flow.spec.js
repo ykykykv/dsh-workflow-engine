@@ -14,7 +14,11 @@ export default {
     paperResult: { type: 'json' },
     status: { type: 'string' },
   },
+  returns: {
+    status: { type: 'string', required: true },
+  },
   defaults: { timeoutMs: 600000, runTimeoutMs: 3600000 },
+  sharedWorkspace: '{state.projectDir}',
   onError: { kind: 'abort' },
   outputs: ['{state.projectDir}/paper/paper.md'],
   entry: 'start',
@@ -58,7 +62,7 @@ export default {
     },
     gate: {
       kind: 'branch',
-      if: "researchResult.moderator.consensus==true && mathResult.audit.ok==true && codeResult.audit.ok==true && paperResult.audit.verdict=='accept'",
+      if: "scoutResult.stageStatus=='passed' && researchResult.stageStatus=='passed' && mathResult.stageStatus=='passed' && codeResult.stageStatus=='passed' && paperResult.stageStatus=='passed'",
       then: 'completed',
       else: 'incomplete',
     },

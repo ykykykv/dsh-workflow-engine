@@ -27,8 +27,15 @@ export interface ExecuteCommandOptions {
   timeoutMs: number
   /** Cancellation (run cancel and/or run-budget pause). */
   signal: AbortSignal
+  /** Optional argv replacing `run` + `args` (used for sandbox-wrapped commands). */
+  argv?: readonly string[]
   /** Cap for stdout and stderr each (default 1 MiB). */
   maxOutputBytes?: number
+}
+
+/** Resolve the executable the same way for host and sandboxed execution. */
+export function resolveCommandExecutable(run: string, cwd: string): string {
+  return isAbsolute(run) || !/[\\/]/.test(run) ? run : resolve(cwd, run)
 }
 
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024
@@ -39,8 +46,9 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 export async function executeCommand(node: CommandNode, options: ExecuteCommandOptions): Promise<{ value?: unknown }> {
   if (options.signal.aborted) throw new Error('command aborted')
   const maxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
-  const executable = isAbsolute(node.run) || !/[\\/]/.test(node.run) ? node.run : resolve(options.cwd, node.run)
-  const child = spawn(executable, options.args, {
+  const executable = options.argv?.[0] ?? resolveCommandExecutable(node.run, options.cwd)
+  const args = options.argv === undefined ? options.args : options.argv.slice(1)
+  const child = spawn(executable, args, {
     cwd: options.cwd,
     env: options.env,
     stdio: ['ignore', 'pipe', 'pipe'],

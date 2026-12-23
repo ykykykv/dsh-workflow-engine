@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.31
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.31
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.32
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.32
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.31.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.32.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -145,7 +145,7 @@ ledger: {
 - **幂等**：续跑是 at-least-once，有外部副作用的命令必须按 `DSH_WORKFLOW_IDEMPOTENCY_KEY` 去重（默认 `<flowId>:<runId>:<nodeId>`，可用 `idempotencyKey` 模板覆盖）。子进程还会收到 `DSH_WORKFLOW_FLOW_ID`、`DSH_WORKFLOW_RUN_ID`、`DSH_WORKFLOW_NODE_ID`、`DSH_WORKFLOW_RUN_DIR`。
 - 在 loop/map 里重复执行时，要提供按迭代区分的 key（例如 `idempotencyKey: 'ledger:{runId}:{loopIndex}'` 或 `...:{item.id}`）——默认 key 只区分节点，不区分同一节点的多次执行。
 - **依赖哈希**：在 command 节点用 `dependencies: ['./tools/ledger.py', './tools/lib']` 声明本地脚本/模块文件或目录（静态路径、不做模板，相对 flow 目录或绝对）；缺失会在加载时报错，内容进入 `specHash`。能静态解析的本地 `run` 文件（绝对或含路径分隔符，且 `cwd` 静态/省略）会自动哈希；`python`/`node` 等裸解释器名和 `cwd` 内容不哈希。脚本内部的 Python/Node import 不会自动追踪，请列入 `dependencies` 或目录；flow 级 `dependencies` 也可用于 code/tool 资产。
-- 命令在插件宿主进程里以当前用户权限执行（**不受沙箱约束**）——与 flow 的 JS 同级信任。未声明的外部脚本不会进入 `specHash`。
+- 默认在插件宿主进程里以当前用户权限执行（不受沙箱约束）；只对 trusted flow 脚本使用缺省模式。`sandbox: 'workspace-write' | 'read-only'` 会改为通过 `ctx.sandbox.confine` 在 DSH 进程沙箱中执行，workspaceRoot 为共享目录（或节点 `cwd`）——agent 生成的代码（如团队 `code-verify` 的 `solution/solve.py`）必须使用该模式。Windows ACL 后端可能报告 `partial`，运行日志会记录 enforcement 级别。未声明的外部脚本不会进入 `specHash`。
 
 ### subflow（`flow` 节点）
 
@@ -199,7 +199,7 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 | 团队 flow | 内部静态结构 | 主要产物 |
 |---|---|---|
 | `scout` | 题目分析员 → 信息检索员 → 汇总员 | `01-scout.md` |
-| `research-team` | 三个提案人 → 批判者 → 主持人，共识循环（最多 3 轮） | `02-research.md` |
+| `research-team` | 每轮三个提案人并行 → 批判者 → 主持人，共识循环（最多 3 轮） | `02-research.md` |
 | `math-audit` | 建模者 ↔ 审核者循环，直到 `audit.ok`（最多 4 轮） | `03-math.md`、`03-audit.md` |
 | `code-verify` | 实现者 → Python 运行 → 验收者循环，直到 `audit.ok`（最多 3 轮） | `solution/solve.py`、`solution/results.json`、`04-code.md` |
 | `paper-review` | 写作者 ↔ 审稿人循环，直到 `accept`（最多 3 轮） | `paper/paper.md`、`paper/review-<round>.md` |
@@ -216,7 +216,7 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 
 ### 运行元数据、transcript 与清理
 
-- `run.json` 在 run 开始时及每次 pause/resume/终态写入：`status`、`attempt`、时间、父子关联、child 调用/代际映射、transcript manifest、outputs、error；用于恢复/调度，放在 run 目录内。
+- `run.json` 在 run 开始时及每次 pause/resume/终态写入：`status`、`attempt`、时间、父子关联、child 调用/代际映射、transcript manifest、outputs、error、`usage`（累计 token）与 `artifacts`（共享工作区快照）；用于恢复/调度，放在 run 目录内。
 - `summary.json` 放在 `<flow>/summaries/<runId>.json`，不随 checkpoint/run 目录清理而消失；终态写入小结果摘要（`result` 超过 64 KiB 时存 `resultTruncated`、顶层 keys 与 SHA-256），以及 outputs/children/error。paused 只写 `run.json`。
 - transcript 按 attempt：`agents/attempt-<N>/<agent>.jsonl`（同一 attempt 多次调用用 `<agent>-2.jsonl` 等）；结果 key 为 `attempt-<N>/<agent>`（或 `...#2`），child 为 `childFlow@childRunId/attempt-<N>/<agent>`；旧 attempt 不覆盖。
 - 默认建议：terminal run 在所属顶层 flow 中保留最近 20 个 **或** 30 天内（并集）；paused/running 与 live lease 永不清理；child 跟随父组。terminal 的 workspace 与过期 lease 是临时产物；summary 同样默认保留策略但独立清理。
@@ -228,6 +228,14 @@ node scripts/prune-runs.mjs --workspace <workdir> [--flow <name>] \
 ```
 
   不删除输出文件、自定义 `outputDir` 或 DSH session 记录；没有 `run.json` 的旧 run 会跳过。DSH 0.2.x/0.3.0 没有 session 删除 API，隐藏成员会话记录与 projection cache 由用户/DSH 侧管理。
+
+共享建模项目目录有独立生命周期：`prepare` 脚本写入 `.dsh-workflow-project.json`；可用默认 dry-run 的 `scripts/prune-projects.mjs` 清理带标记且超过保留期的项目：
+
+```sh
+node scripts/prune-projects.mjs --root <workdir> --keep-days 30 [--flow <name>] [--apply]
+```
+
+没有标记的目录永不删除，持有 live `.dsh-workflow-project.lock` 或标记 run 仍为 `running`/`paused` 的项目受保护；不触碰 `outputs/` 与 run 目录。
 
 **单 agent 工具与技能（按文件/文件夹绝对路径加载）**：`AgentConfig.tools` 为**绝对路径**的 ESM 插件模块文件（`.js/.mjs/.ts`，导出 Cordis 插件 `apply(ctx)`，内部 `ctx.tools.register`），加载到该 agent 作用域（仅该 agent 可见）；缺失/非法文件在创建 agent 时 fail-loud。`AgentConfig.skills` 为**直接含 `SKILL.md` 的技能文件夹**（绝对路径）——引擎以其父目录为隔离技能根（`includeDefaultRoots:false`），该 agent 只见这些技能。加载任意代码属 shell 级信任。
 
@@ -241,7 +249,44 @@ node scripts/prune-runs.mjs --workspace <workdir> [--flow <name>] \
 sharedWorkspace: '{state.projectDir}'
 ```
 
-模板在 run 开始时用初始/恢复的 state 和 `{state, flowId, runId}` 渲染一次，相对路径按会话工作区解析，目录不存在时自动创建。该 run 的所有成员 agent 的 session cwd 都会指向这个共享目录；在正常的 `workspace-write` sandbox 下，文件工具和进程可以写入该目录，不需要 `danger-full-access`。同一 run 的所有 agent 都能写这个目录，因此仍需用角色专属文件和明确的提示约束写入范围。未设置 `sharedWorkspace` 时仍保持上面的 per-agent 隔离。
+模板在 run 开始时用初始/恢复的 state 和 `{state, flowId, runId}` 渲染一次，相对路径按会话工作区解析，目录不存在时自动创建。解析后的真实路径（含 symlink）必须留在会话工作区内；持有 `.dsh-workflow-project.lock` 的 run 会阻止同一项目目录上的并发顶层 run。任何 run 只要解析出的共享路径没有被祖先 run 持有，就会获取该锁；子 flow 复用同一路径的祖先锁，不同路径则自行获取。若希望锁覆盖整个顶层 run，应由顶层 flow 声明项目目录。该 run 的所有成员 agent 的 session cwd 都会指向这个共享目录；在正常的 `workspace-write` sandbox 下，文件工具和进程可以写入该目录，不需要 `danger-full-access`。未设置 `sharedWorkspace` 时仍保持上面的 per-agent 隔离。
+
+#### 工具能力与写边界
+
+共享目录不等于所有 agent 拥有无限权限。`AgentConfig` 提供：
+
+```js
+research: {
+  allowTools: ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep'],
+  denyTools: ['pwsh'],
+  workspaceWriteRoots: ['research/proposal-*.md'], // 相对 agent cwd；文件/目录/简单 glob
+}
+```
+
+- `allowTools`/`denyTools` 通过 DSH 作用域工具过滤器作用于继承来的工具（preset/祖先）；agent 自己加载的工具仍可见。`allowTools` 中的名字必须确实可继承，未知名字会令 agent materialization 失败（DSH 契约）。
+- `workspaceWriteRoots` 由工具 guard 对 `write`/`edit`/`apply_patch`/`str_replace_editor` 强制执行；设置后进程工具（`pwsh`/`bash`/`run_code` 等）会被拒绝，因为进程可以绕过文件工具路径检查。需要执行生成代码时使用沙箱 `command` 节点。
+- 同时会拒绝委派类工具（`run_workflow`/`workflow`/`subagent`/`subagent_fork`）；`workspaceWriteRoots: []` 表示不允许任何文件写入。匹配前会解析已存在路径上的 symlink/junction 目标；仍应保留会话的 `workspace-write` sandbox 作为 OS 级兜底。
+- 共享工作区中的 agent 还会得到一个文件工具 guard，保护引擎的 `.dsh-workflow-*` lock/marker 文件。该 guard 只覆盖文件工具；允许的 shell 工具仍由会话 sandbox 约束。
+- 只读角色可只允许 `read`/`glob`/`grep`。数学建模团队示例为每个角色配置了独立的输出路径和工具集。
+
+#### 阶段契约、loop 耗尽与预算
+
+flow 可声明最终 state 契约：
+
+```js
+returns: {
+  stageStatus: { type: 'string', required: true }, // passed | maxIterations
+  summary: { type: 'string', required: true },
+  issues: { type: 'array', element: { type: 'string' }, required: true },
+}
+```
+
+run 完成后引擎校验该 shape，缺失/类型不符会使 run 失败。团队 flow 暴露稳定的 `stageStatus`/`summary`/`issues` 接口，外层 gate/动态 advisor 不再读取 `audit.ok`、`moderator.consensus` 等内部字段。
+
+`loop.onExhausted: 'fail'` 在未满足 `until` 且达到 `maxIter` 时令 run 失败；默认 `'continue'` 保持旧行为，由外层 flow 记录 `stageStatus: 'maxIterations'`。
+
+- `defaults.maxTokens`：run 级 token 预算（成员 agent 调用累计）；超预算的调用以 `token budget exceeded` 失败，child flow 各自计数。
+- `run.json` 与 `summaries/<runId>.json` 增加 `usage`（input/output/cache/total token）和 `artifacts`（共享目录的 path/SHA-256/bytes/mtime 快照；排除引擎 lock/metadata、`.git`、`node_modules`）。这是快照清单，不是内容寻址 artifact store，也暂不自动判定旧审核失效；快照失败只记录日志，不把已完成的 run 变成错误。
 
 **报告/文件输出**：flow 顶部声明 `outputs: ['<路径模板>']`（模板可用 `{state,flowId,runId}`），引擎 run 结束后把文件复制到 `outputDir/<runId>/`（默认 `<工作区>/<flowId>/output/<runId>/`），结果返回 `outputs` 映射。推荐写法：写报告的 agent 把文件写进自己的工作区（写权限天然），flow 把该文件声明为 output，引擎搬运到稳定位置。
 

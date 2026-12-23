@@ -94,6 +94,8 @@ export interface LoopNode extends NodeGuards {
   body: (string | FlowNode)[]
   until?: string
   maxIter: number
+  /** What to do when maxIter is reached without satisfying until. */
+  onExhausted?: 'continue' | 'fail'
 }
 
 export interface SetNode extends NodeGuards {
@@ -166,6 +168,8 @@ export interface CommandNode extends NodeGuards {
   idempotencyKey?: string
   /** Static files/folders (relative to the flow dir, or absolute) hashed into the flow bundle. */
   dependencies?: string[]
+  /** Run this command under the DSH process sandbox. Omit for trusted host execution. */
+  sandbox?: 'read-only' | 'workspace-write'
   onError?: OnErrorPolicy
 }
 
@@ -210,6 +214,8 @@ export interface FlowSpec {
   defaults?: {
     timeoutMs?: number
     runTimeoutMs?: number
+    /** Token budget for member-agent calls in this run (child flows track their own). */
+    maxTokens?: number
     /** Sidebar visibility for member sessions; agents may override. Default `hidden`. */
     visibility?: 'listed' | 'hidden'
     /** Transcript copies into the run directory; agents may override. Default `run`. */
@@ -226,12 +232,23 @@ export interface FlowSpec {
    * project files without `danger-full-access`. The flow author is responsible
    * for choosing an appropriate sandbox mode for these agents. */
   sharedWorkspace?: string
+  /** Optional final-state contract (validated after a completed run). */
+  returns?: StateShape
   entry: string
   nodes: Record<string, FlowNode>
 }
 
 /** The three sandbox modes the platform defines (`sandbox/mode` values). */
 export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+
+/** Token usage reported by DSH session assistant events. */
+export interface AgentUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+}
 
 /** One agent's configuration (single source of truth for runtime + materialization). */
 export interface AgentConfig {
@@ -260,6 +277,13 @@ export interface AgentConfig {
   /** Absolute paths to skill folders (each directly containing SKILL.md); the
    * engine scans their parent as a skill root, isolated from default skills. */
   skills?: string[]
+  /** Inherited tool allowlist for this agent's scope (preset/global tools). */
+  allowTools?: string[]
+  /** Inherited tool denylist for this agent's scope (preset/global tools). */
+  denyTools?: string[]
+  /** When set, file mutation tools may only write under these paths (relative
+   * to the agent cwd, globs allowed); process tools are denied for this agent. */
+  workspaceWriteRoots?: string[]
   promptSections?: { name: string; order: number; text: string }[]
   /** Optional per-agent sandbox override seeded onto the agent session at
    * materialization (mirrors the platform's `source: 'delegation'` events).
@@ -289,7 +313,7 @@ export interface EngineConfig {
 /** Execution stack frame (serializable for checkpoint/resume). */
 export type Frame =
   | { type: 'seq'; refs: (string | FlowNode)[]; index: number; checkpoint: boolean; scope?: string }
-  | { type: 'loop'; body: (string | FlowNode)[]; iter: number; maxIter: number; until?: string; scope?: string }
+  | { type: 'loop'; body: (string | FlowNode)[]; iter: number; maxIter: number; until?: string; onExhausted?: 'continue' | 'fail'; scope?: string }
   | { type: 'map'; items: unknown[]; index: number; as: string; forEach: (string | FlowNode)[]; scope?: string }
 
 /** Checkpoint payload persisted after each node / loop round. */

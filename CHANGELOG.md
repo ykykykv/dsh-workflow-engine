@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.0.32 — 2026-12-23 (unreleased)
+
+### Added
+
+- Per-agent tool boundaries: `allowTools` / `denyTools` restrict inherited tools
+  through DSH's scoped tool filter.
+- `workspaceWriteRoots`: a per-agent write guard for `write`, `edit`, `apply_patch`
+  and `str_replace_editor`; process tools are denied while roots are enforced.
+- `command` nodes accept `sandbox: 'read-only' | 'workspace-write'`, executing
+  through `ctx.sandbox.confine`; `code-verify` uses it for generated Python.
+- `sharedWorkspace` resolution now rejects paths (including symlink targets) outside
+  the session workspace; a top-level run holds `.dsh-workflow-project.lock` and
+  rejects a concurrent top-level run on the same project.
+- `flow.returns`: validated final-state contract. Team flows expose
+  `stageStatus` / `summary` / `issues`; static and dynamic gates read the contract.
+- `loop.onExhausted: 'fail'`; default `'continue'` keeps prior behavior.
+- `defaults.maxTokens` run-level token budget; run metadata and summaries record
+  `usage` and shared-workspace `artifacts` (SHA-256 snapshot).
+- `scripts/prune-projects.mjs` for marked project directories, with dry-run default,
+  lock protection and retention; prepare scripts write `.dsh-workflow-project.json`.
+- Research-team proposer round now runs A/B/C in parallel with distinct state keys
+  and write roots; critic/moderator still join.
+
+### Fixed
+
+- `parallel` now propagates a branch `failed` signal (token-budget fatal or
+  `loop.onExhausted: 'fail'`) instead of reporting completion.
+- Inline nodes in sequence/loop/map/decision/parallel bodies are validated for the
+  new `sandbox`, `onExhausted`, and other fields.
+- Failed outcomes now carry the originating node id instead of a synthetic `fail`.
+- Token usage also counts failed/aborted `assistant/attempt` streams and falls back
+  when `totalTokens` is missing or zero.
+- Project locks are shared across a whole run tree (including parallel siblings)
+  and held until the top-level run ends; project markers retain run history for
+  paused-run cleanup protection.
+- `returns` validation now checks array element types recursively.
+- `workspaceWriteRoots` canonicalizes symlink targets, matches globs
+  case-insensitively on Windows, denies empty-root writes, and denies delegated
+  tools. Engine lock/marker files are protected from file-tool edits.
+- `prune-projects` requires `--root`, ignores expired locks, protects paused/running
+  run history, and never deletes the passed root.
+- Artifact snapshots stream-hash files and use a fixed path order; snapshot failures
+  do not fail a completed run.
+
+### Verification
+
+- 25 unit-test files / 205 tests; compatibility probes 31/31 on dsh 0.2.1-rc.2 and
+  0.3.0-rc.1 (including tool policy, write-root denial, command sandbox, returns,
+  token budget, usage, artifact snapshot and project lock).
+- Cross-process probes 2/2 on dsh 0.3.0-rc.1 (pause/resume and crashed-lease takeover).
+- Existing full math-modeling comparison runs predate the new tool policies and
+  parallel proposer round; they were not re-run for this release.
+
 ## 0.0.31 — 2026-12-23 (unreleased)
 
 ### Added
