@@ -74,6 +74,8 @@ export interface AgentRunnerOptions extends AgentPolicyDefaults {
   onTranscript?: (agentId: string, config: AgentConfig, session: Session) => Promise<void>
   /** The flow's agent table: used to keep only session-mode agents in checkpoints. */
   agents?: Record<string, AgentConfig>
+  /** Shared working directory for all member agents in this run. */
+  memberCwd?: string
 }
 
 export class AgentRunner {
@@ -110,7 +112,8 @@ export class AgentRunner {
   }
 
   private workspaceDir(agentId: string): string {
-    return join(this.workspaceRoot, this.flowId, 'runs', this.runId, 'workspace', agentId)
+    return this.options.memberCwd
+      ?? join(this.workspaceRoot, this.flowId, 'runs', this.runId, 'workspace', agentId)
   }
 
   /** Run one agent call and return its output. */

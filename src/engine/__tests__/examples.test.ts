@@ -16,6 +16,8 @@ const EXAMPLES = [
   'dynamic-plan',
   'dynamic-supervisor',
   'math-modeling',
+  'math-modeling-static',
+  'math-modeling-dynamic',
 ]
 
 const REQUIRED_INPUT: Record<string, Record<string, unknown>> = {
@@ -28,7 +30,11 @@ const REQUIRED_INPUT: Record<string, Record<string, unknown>> = {
   'dynamic-plan': { goal: 'demonstrate a static skeleton with a generated plan' },
   'dynamic-supervisor': { goal: 'demonstrate a static supervisor tick', ledgerPath: './ledger.json' },
   'math-modeling': { problem: 'demonstrate a supervised modeling workflow', projectDir: './modeling-test' },
+  'math-modeling-static': { problem: 'demonstrate the fully static team pipeline', projectDir: './modeling-test' },
+  'math-modeling-dynamic': { problem: 'demonstrate the dynamic advisor over team flows', projectDir: './modeling-test' },
 }
+
+const TEAM_FLOWS = ['scout', 'research-team', 'math-audit', 'code-verify', 'paper-review']
 
 describe('examples', () => {
   it('load and validate every shipped example', async () => {
@@ -43,6 +49,16 @@ describe('examples', () => {
   it('requires input for flows that declare required fields', async () => {
     await expect(loadFlow({ flow: 'analysis-report', input: {} })).rejects.toThrow(/required/)
     await expect(loadFlow({ flow: 'task-decomposition', input: {} })).rejects.toThrow(/required/)
+  })
+
+  it('loads and validates the stateless team capability flows directly', async () => {
+    for (const name of TEAM_FLOWS) {
+      const flow = join(process.cwd(), 'examples', 'math-modeling-team', name)
+      const loaded = await loadFlow({ flow, input: { projectDir: './modeling-test' } })
+      expect(loaded.name, name).toMatch(/^math-modeling-/)
+      expect(validateAgents(loaded.agents).ok, `${name} agents`).toBe(true)
+      expect(validateFlowSpec(loaded.spec, loaded.agents, loaded.input, defaultReaders()).ok, `${name} spec`).toBe(true)
+    }
   })
 
   it('rejects an unknown built-in name', async () => {

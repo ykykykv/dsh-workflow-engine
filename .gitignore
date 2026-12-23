@@ -40,6 +40,7 @@ lib/
 /compat-child-outputs-child/
 /compat-child-parallel-pause/
 /compat-child-parallel-pause-child/
+/compat-shared-workspace/
 /compat-child-agent/
 /dynamic-plan/
 /dynamic-supervisor/
@@ -54,3 +55,10 @@ lib/
 /math-modeling-code/
 /math-modeling-write/
 /math-modeling-review/
+/math-modeling-scout-team/
+/math-modeling-research-team/
+/math-modeling-math-audit/
+/math-modeling-code-verify/
+/math-modeling-paper-review/
+/math-modeling-static/
+/math-modeling-dynamic/

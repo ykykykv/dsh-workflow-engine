@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.30
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.30
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.31
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.31
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.30.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.31.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -38,6 +38,8 @@ run_workflow flow: 'file-inspect' input: { file: './docs/notes.md', dir: './docs
 run_workflow flow: 'dynamic-plan' input: { goal: '解释发布计划' }          # agent 生成计划 → 静态子流程
 run_workflow flow: 'dynamic-supervisor' input: { goal: '梳理待办', ledgerPath: './ledger.json' }
 run_workflow flow: 'math-modeling' input: { problem: '@file:./problem.md', projectDir: './modeling-project' }
+run_workflow flow: 'math-modeling-static' input: { problem: '@file:./problem.md', projectDir: './modeling-static' }
+run_workflow flow: 'math-modeling-dynamic' input: { problem: '@file:./problem.md', projectDir: './modeling-dynamic' }
 run_workflow flow: '/abs/path/to/my-flow'
 run_workflow flow: './my-flow'                 # 相对当前会话工作区
 run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导入 txt/md 文件作为提示词
@@ -186,20 +188,27 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 
 ### 数学建模团队示例
 
-`math-modeling` 是一个更大的动态静态示例：一名导师（`decision` 节点）带领六个静态能力子流程：
+现在有三个顶层数学建模示例：
 
-| 静态子流程 | 能力 | 主要产物 |
+- `math-modeling`：动态导师 + 六个简单单 agent 能力流（`scout`、`research`、`math`、`code`、`write`、`review`），作为动态基线。
+- `math-modeling-static`：完全静态的团队流水线，没有导师动态决策。
+- `math-modeling-dynamic`：动态导师选择调用哪个多 agent 团队能力流；协作/审核循环仍在静态团队 flow 内部。
+
+可复用的多 agent 团队 flow 位于 `examples/math-modeling-team/`：
+
+| 团队 flow | 内部静态结构 | 主要产物 |
 |---|---|---|
-| `scout` | 读懂题目、信息搜索、提炼数据/假设 | `01-scout.md` |
-| `research` | 比较建模方案并给出推荐 | `02-research.md` |
-| `math` | 纯数学建模、推导与证明 | `03-math.md` |
-| `code` | 用 Python 实现并运行模型、验收结果 | `solution/solve.py`、`solution/results.json`、`04-code.md` |
-| `write` | 写完整建模论文 | `paper/paper.md` |
-| `review` | 审稿并返回 accept/revise/reject | `paper/review-<iteration>.md` |
+| `scout` | 题目分析员 → 信息检索员 → 汇总员 | `01-scout.md` |
+| `research-team` | 三个提案人 → 批判者 → 主持人，共识循环（最多 3 轮） | `02-research.md` |
+| `math-audit` | 建模者 ↔ 审核者循环，直到 `audit.ok`（最多 4 轮） | `03-math.md`、`03-audit.md` |
+| `code-verify` | 实现者 → Python 运行 → 验收者循环，直到 `audit.ok`（最多 3 轮） | `solution/solve.py`、`solution/results.json`、`04-code.md` |
+| `paper-review` | 写作者 ↔ 审稿人循环，直到 `accept`（最多 3 轮） | `paper/paper.md`、`paper/review-<round>.md` |
 
-导师读取各阶段摘要、iteration 和审稿 issues，每次只路由到一个静态子流程并循环（最多 20 轮）。审稿为 `revise`/`reject` 时，导师可以把团队退回任上游阶段，之后按产物新鲜度继续后续阶段；只有审稿 `accept` 后导师选择 `stop` 才会把 run 标为 `completed`，到达 20 轮上限仍未通过则状态为 `incomplete`。项目目录必须在会话工作区内；`code` 子流程会调用 `python`，因此 PATH 上要有 Python 3。
+`math-modeling-static` 的固定序列是 `prepare → scout → research-team → math-audit → code-verify → paper-review → gate`；只有研究共识、数学审核、代码验收和论文审稿都通过时状态才是 `completed`。`math-modeling-dynamic` 用导师 `decision` 循环（最多 12 轮）选择这些团队 flow 并传递 guidance，只有满足同样验收条件后才 stop；每个团队 flow 自己负责内部的多 agent 讨论/审核循环，动态层不逐 agent 微管理。
 
-由于六个静态能力是独立 child run、各自有独立 workspace，而项目文件需要跨阶段共享，本示例的导师和成员 agent 显式设置了 `sandbox: 'danger-full-access'`。如果生产环境不接受该权限，应由宿主提供显式的共享工作区/文件服务，而不是把 `projectDir` 指向 child workspace 之外。
+`code` 团队 flow 会调用 `python`，PATH 上需要有 Python 3。所有团队 flow 使用 `sharedWorkspace: '{state.projectDir}'`：成员 agent 的 session cwd 直接指向共享项目目录，在正常的 `workspace-write` sandbox 下工作，而不是使用独立的 per-agent workspace；示例不再使用 `sandbox: 'danger-full-access'`。项目目录应位于会话工作区内。
+
+原有的 `math-modeling` 基线示例也使用同样的共享工作区机制。
 
 ### supervisor tick / 账本契约
 
@@ -223,6 +232,16 @@ node scripts/prune-runs.mjs --workspace <workdir> [--flow <name>] \
 **单 agent 工具与技能（按文件/文件夹绝对路径加载）**：`AgentConfig.tools` 为**绝对路径**的 ESM 插件模块文件（`.js/.mjs/.ts`，导出 Cordis 插件 `apply(ctx)`，内部 `ctx.tools.register`），加载到该 agent 作用域（仅该 agent 可见）；缺失/非法文件在创建 agent 时 fail-loud。`AgentConfig.skills` 为**直接含 `SKILL.md` 的技能文件夹**（绝对路径）——引擎以其父目录为隔离技能根（`includeDefaultRoots:false`），该 agent 只见这些技能。加载任意代码属 shell 级信任。
 
 `file-inspect` 示例：`run_workflow flow: 'file-inspect' input: { file: './x.md', dir: './docs' }` 读取指定文件与目录内容并产出报告（经 `outputs` 收集）。`file`/`dir` 均声明为 `path: true`，相对路径会按会话工作区解析成绝对路径后再交给 agent。
+
+### 共享成员工作区
+
+默认每个成员 agent 都有独立的 cwd（`runs/<runId>/workspace/<agentId>/`）。如果多个 agent 需要在同一批项目文件上协作，可在 flow spec 中设置 `sharedWorkspace` 模板：
+
+```js
+sharedWorkspace: '{state.projectDir}'
+```
+
+模板在 run 开始时用初始/恢复的 state 和 `{state, flowId, runId}` 渲染一次，相对路径按会话工作区解析，目录不存在时自动创建。该 run 的所有成员 agent 的 session cwd 都会指向这个共享目录；在正常的 `workspace-write` sandbox 下，文件工具和进程可以写入该目录，不需要 `danger-full-access`。同一 run 的所有 agent 都能写这个目录，因此仍需用角色专属文件和明确的提示约束写入范围。未设置 `sharedWorkspace` 时仍保持上面的 per-agent 隔离。
 
 **报告/文件输出**：flow 顶部声明 `outputs: ['<路径模板>']`（模板可用 `{state,flowId,runId}`），引擎 run 结束后把文件复制到 `outputDir/<runId>/`（默认 `<工作区>/<flowId>/output/<runId>/`），结果返回 `outputs` 映射。推荐写法：写报告的 agent 把文件写进自己的工作区（写权限天然），flow 把该文件声明为 output，引擎搬运到稳定位置。
 

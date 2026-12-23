@@ -30,6 +30,7 @@ import { getPath } from './engine/path.ts'
 import { renderTemplate } from './engine/template.ts'
 import { writeTranscript } from './engine/transcript.ts'
 import { executeCommand } from './engine/command.ts'
+import { resolveSharedWorkspace } from './engine/workspace.ts'
 import {
   readRunMetadata,
   runMetaPath,
@@ -424,10 +425,14 @@ async function executeRun(
       control.onLog?.(line)
       console.log(line)
     }
+    const sharedWorkspace = await resolveSharedWorkspace(
+      loaded.spec.sharedWorkspace, initialState, flowId, runId, workspaceRoot,
+    )
     const runner = new AgentRunner(ctx, flowId, runId, workspaceRoot, control.parent, seedSessions, {
       defaultVisibility: loaded.spec.defaults?.visibility,
       defaultTranscript: loaded.spec.defaults?.transcript,
       agents: loaded.agents,
+      memberCwd: sharedWorkspace,
       onTranscript: async (agentId, _config, session) => writeAgentTranscript(agentId, session),
     })
     let seq = 0

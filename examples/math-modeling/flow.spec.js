@@ -18,6 +18,7 @@ export default {
     reviewResult: { type: 'json' },
   },
   defaults: { timeoutMs: 600000, runTimeoutMs: 3600000 },
+  sharedWorkspace: '{state.projectDir}',
   onError: { kind: 'abort' },
   outputs: ['{state.projectDir}/paper/paper.md'],
   entry: 'start',

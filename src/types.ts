@@ -219,6 +219,13 @@ export interface FlowSpec {
   /** Path templates (rendered with {state, flowId, runId}) of output files the
    * engine collects to `outputDir/<runId>/` after the run. */
   outputs?: string[]
+  /** Optional shared working directory template for all member agents in this
+   * flow (rendered with {state, flowId, runId}, resolved against the workspace
+   * root if relative). When set, member sessions use this directory as cwd
+   * instead of their isolated per-agent workspace, so they can cooperate on
+   * project files without `danger-full-access`. The flow author is responsible
+   * for choosing an appropriate sandbox mode for these agents. */
+  sharedWorkspace?: string
   entry: string
   nodes: Record<string, FlowNode>
 }

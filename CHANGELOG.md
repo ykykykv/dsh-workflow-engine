@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.0.31 — 2026-12-23 (unreleased)
+
+### Added
+
+- `sharedWorkspace` flow field: all member agents in a run can use one rendered project
+  directory as their session cwd, under the normal `workspace-write` sandbox. The
+  directory is rendered from `{state, flowId, runId}`, resolved/created at run start,
+  and used instead of the per-agent isolated workspace.
+- Static multi-agent team flows in `examples/math-modeling-team/`:
+  - `scout`: problem analyst → information researcher → synthesizer;
+  - `research-team`: proposer A/B/C → critic → moderator with a bounded consensus loop;
+  - `math-audit`: modeler ↔ auditor loop until the model passes;
+  - `code-verify`: implementer → Python run → verifier loop until results pass;
+  - `paper-review`: writer ↔ reviewer loop until the paper is accepted.
+- `math-modeling-static`: fully static top-level pipeline over the team flows, with a
+  passing gate for research/math/code/paper audits.
+- `math-modeling-dynamic`: advisor-level dynamic supervisor over the same team flows.
+- Existing `math-modeling` now also uses `sharedWorkspace` and no longer grants
+  `danger-full-access` to its member agents.
+
+### Verification
+
+- 22 unit-test files / 185 tests after adding shared-workspace and team-flow tests.
+- 25 compatibility probes on dsh 0.2.1-rc.2 and 0.3.0-rc.1, including the
+  shared-workspace member-cwd probe; 2/2 cross-process probes on 0.3.0-rc.1.
+- Same-problem comparison (two-product LP, dsh 0.3.0-rc.1):
+  - `math-modeling` baseline: completed, 51 min, 7 child runs, 38 KB paper,
+    `review-7` accept;
+  - `math-modeling-static`: completed, 102 min (one budget pause/resume), 5 child
+    runs, 57 KB paper, review accept;
+  - `math-modeling-dynamic`: completed, 77 min (one budget pause/resume), 5 child
+    runs, 88 KB paper, review accept.
+  All three produced the same core result (`x*=40`, `y*=20`, `Z*=2200`).
+
 ## 0.0.30 — 2026-12-23 (unreleased)
 
 ### Added

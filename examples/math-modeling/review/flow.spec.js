@@ -8,6 +8,7 @@ export default {
     review: { type: 'json' },
   },
   defaults: { timeoutMs: 600000, runTimeoutMs: 0 },
+  sharedWorkspace: '{state.projectDir}',
   onError: { kind: 'abort' },
   entry: 'main',
   nodes: {

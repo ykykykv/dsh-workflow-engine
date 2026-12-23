@@ -46,7 +46,7 @@ run_workflow flow: 'math-modeling' input: {
 一次线性规划示例的完整试跑约 50 分钟：导师共进行 8 轮决策，`code` 验收发现图表数据
 问题后回退 `code` 修复，随后继续 `write` → `review`，最终 `review` 给出 `accept`。
 
-因为六个静态能力是独立 child run，各自拥有独立 workspace，而项目文件需要跨
-阶段共享，示例中的 advisor 和成员 agent 显式设置了
-`sandbox: 'danger-full-access'`。如果不希望授予该权限，应改成由宿主提供共享
-工作区/文件服务，而不是直接把 `projectDir` 指向 child workspace 之外。
+六个静态能力和顶层流程都设置了 `sharedWorkspace: '{state.projectDir}'`：
+成员 agent 的 session cwd 指向共享项目目录，在正常的 `workspace-write`
+sandbox 下协作，不再使用 `sandbox: 'danger-full-access'`。项目目录应位于会话
+工作区内。

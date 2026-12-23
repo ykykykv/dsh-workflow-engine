@@ -182,6 +182,14 @@ export function validateFlowSpec(
     && (!Array.isArray(spec.dependencies) || !spec.dependencies.every(dep => typeof dep === 'string' && dep !== ''))) {
     errors.push('spec.dependencies must be an array of non-empty paths')
   }
+  if (spec.sharedWorkspace !== undefined) {
+    if (typeof spec.sharedWorkspace !== 'string' || spec.sharedWorkspace.trim() === '') {
+      errors.push('spec.sharedWorkspace must be a non-empty template')
+    } else {
+      const err = checkTemplate(spec.sharedWorkspace, readers)
+      if (err !== null) errors.push(`spec.sharedWorkspace: ${err}`)
+    }
+  }
 
   // state shape
   if (spec.state === null || typeof spec.state !== 'object') {

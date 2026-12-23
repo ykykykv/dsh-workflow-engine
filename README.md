@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.30
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.30
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.31
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.31
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.30.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.31.tgz
 ```
 
 Verify the row is composed:
@@ -56,6 +56,8 @@ run_workflow flow: 'file-inspect' input: { file: './docs/notes.md', dir: './docs
 run_workflow flow: 'dynamic-plan' input: { goal: 'explain the release plan' }        # agent plan → static subflows
 run_workflow flow: 'dynamic-supervisor' input: { goal: 'triage the backlog', ledgerPath: './ledger.json' }
 run_workflow flow: 'math-modeling' input: { problem: '@file:./problem.md', projectDir: './modeling-project' }
+run_workflow flow: 'math-modeling-static' input: { problem: '@file:./problem.md', projectDir: './modeling-static' }
+run_workflow flow: 'math-modeling-dynamic' input: { problem: '@file:./problem.md', projectDir: './modeling-dynamic' }
 run_workflow flow: '/abs/path/to/my-flow'    # any directory with agents.js + flow.spec.js
 run_workflow flow: './my-flow'               # relative to the session workspace
 run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # import a txt/md file as the prompt
@@ -122,7 +124,7 @@ plugin config > defaults). They apply to parent and child runs.
 A flow is a directory with two JS data modules plus optional bundle files:
 
 - `agents.js` — `export const agents = { <id>: { id, persona | personaRef, model: { provider, model }, memory: 'session'|'none', tools?, skills?, sandbox?, promptSections?, presetId? } }`
-- `flow.spec.js` — `export default { name, state, defaults?, onError?, outputs?, entry, nodes }`
+- `flow.spec.js` — `export default { name, state, defaults?, onError?, outputs?, sharedWorkspace?, entry, nodes }`
 - `personas/<name>.md` — shared persona text for `personaRef: '<name>'` (tried as `.md`, `.markdown`, `.txt`).
 - `code/<name>.mjs` — bodies for `code` nodes (`{ module: './code/<name>.mjs' }`).
 
@@ -224,6 +226,25 @@ Outputs / report files:
 
 - Flow-declared `outputs: ['<path template>']` are files the engine copies after the run to `outputDir/<runId>/`. Templates render with `{state, flowId, runId}`; relative paths resolve against the session workspace.
 - The recommended pattern: an agent writes the report into its own workspace (write permission is natural there), the flow declares that file as an `output`, and the engine delivers it to the stable `outputDir/<runId>/` location; the tool result's `outputs` array carries the `from → to` mapping.
+
+### Shared member workspace
+
+By default every member agent gets its own isolated cwd under
+`runs/<runId>/workspace/<agentId>/`. If a flow must let several agents cooperate on the
+same project files, set `sharedWorkspace` to a path template:
+
+```js
+sharedWorkspace: '{state.projectDir}'
+```
+
+The template is rendered once at run start from the initial (or resumed) state with
+`{state, flowId, runId}`, resolved against the session workspace when relative, and
+created if needed. All member agents of that run then get that directory as their
+session cwd. With the normal `workspace-write` sandbox this permits file tools and
+processes to write inside the shared project directory without
+`danger-full-access`; all agents in the run can write the same directory, so use
+role-specific files and careful prompts. Without `sharedWorkspace` the per-agent
+isolation described above still applies.
 
 ### Deterministic `command` nodes
 
@@ -344,30 +365,42 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - Template/predicate lookups support map `as` aliases with fields (`{step.note}`,
   `step.action=='inspect'`) in addition to the default `{item.*}` form.
 
-### Math-modeling team example
+### Math-modeling team examples
 
-`math-modeling` is a larger dynamic-static example: one advisor (`decision` node) leads
-six static capability subflows:
+There are three top-level math-modeling examples:
 
-| static subflow | capability | main artifact |
+- `math-modeling`: dynamic advisor over six simple single-agent capability flows
+  (`scout`, `research`, `math`, `code`, `write`, `review`). This is the baseline dynamic
+  supervisor.
+- `math-modeling-static`: a fully static pipeline over the multi-agent team flows. It has
+  no advisor.
+- `math-modeling-dynamic`: a dynamic advisor that chooses which multi-agent team flow to
+  call; the collaboration/audit loops stay inside the static team flows.
+
+The reusable team capability flows live in `examples/math-modeling-team/`:
+
+| team flow | internal static structure | main artifact |
 |---|---|---|
-| `scout` | read the problem, search information, extract data/assumptions | `01-scout.md` |
-| `research` | compare modeling approaches and recommend one | `02-research.md` |
-| `math` | pure mathematical modeling, derivation and proofs | `03-math.md` |
-| `code` | implement and run the model in Python, validate results | `solution/solve.py`, `solution/results.json`, `04-code.md` |
-| `write` | write the complete paper | `paper/paper.md` |
-| `review` | review the paper and return accept/revise/reject | `paper/review-<iteration>.md` |
+| `scout` | problem analyst → information researcher → synthesizer | `01-scout.md` |
+| `research-team` | three proposers → critic → moderator, consensus loop (max 3) | `02-research.md` |
+| `math-audit` | modeler ↔ auditor loop until `audit.ok` (max 4) | `03-math.md`, `03-audit.md` |
+| `code-verify` | implementer → Python run → verifier loop until `audit.ok` (max 3) | `solution/solve.py`, `solution/results.json`, `04-code.md` |
+| `paper-review` | writer ↔ reviewer loop until `accept` (max 3) | `paper/paper.md`, `paper/review-<round>.md` |
 
-The advisor sees stage summaries, iteration numbers and review issues; it routes to one
-static subflow at a time and loops (max 20 rounds). On `revise`/`reject` it can send the
-team back to any upstream stage; the later stages then follow according to freshness of
-the artifacts. Only an `accept` verdict followed by an advisor `stop` makes the run
-`completed`; hitting the loop cap leaves `status: incomplete`. The project directory must
-be inside the session workspace. The `code` subflow invokes `python`, so Python 3 must
-be available on PATH. Because capability subflows are independent child runs with
-separate workspaces while the project directory is shared, this example opts its advisor
-and member agents into `sandbox: 'danger-full-access'`; a production host should instead
-provide an explicit shared workspace/file service if that access is unacceptable.
+`math-modeling-static` runs `prepare → scout → research-team → math-audit → code-verify
+→ paper-review → gate`; it is `completed` only when the research consensus, math audit,
+code audit and paper review all pass. `math-modeling-dynamic` runs an advisor
+`decision` loop (max 12) that chooses one of those team flows, passes guidance, and stops
+only after the same acceptance conditions. Each team flow owns its own bounded
+collaboration/audit loop, so the dynamic layer does not micromanage individual agents.
+
+The `code` team flow invokes `python`, so Python 3 must be available on PATH. All team
+flows use `sharedWorkspace: '{state.projectDir}'`: every member agent's session cwd is
+the shared project directory, under the session's normal `workspace-write` sandbox,
+instead of an isolated per-agent workspace. No example uses
+`sandbox: 'danger-full-access'`; the project directory should be inside the session
+workspace. The existing `math-modeling` baseline uses the same shared-workspace
+mechanism.
 
 ### Supervisor tick / ledger contract
 
@@ -434,7 +467,7 @@ node scripts/prune-runs.mjs --workspace <workspace> [--flow <name>] \
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.30.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.31.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"
