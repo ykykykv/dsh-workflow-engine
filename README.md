@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.29
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.29
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.30
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.30
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.29.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.30.tgz
 ```
 
 Verify the row is composed:
@@ -55,6 +55,7 @@ run_workflow flow: 'roundtable' input: { topic: 'should we adopt Conventional Co
 run_workflow flow: 'file-inspect' input: { file: './docs/notes.md', dir: './docs' }
 run_workflow flow: 'dynamic-plan' input: { goal: 'explain the release plan' }        # agent plan → static subflows
 run_workflow flow: 'dynamic-supervisor' input: { goal: 'triage the backlog', ledgerPath: './ledger.json' }
+run_workflow flow: 'math-modeling' input: { problem: '@file:./problem.md', projectDir: './modeling-project' }
 run_workflow flow: '/abs/path/to/my-flow'    # any directory with agents.js + flow.spec.js
 run_workflow flow: './my-flow'               # relative to the session workspace
 run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # import a txt/md file as the prompt
@@ -343,6 +344,31 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - Template/predicate lookups support map `as` aliases with fields (`{step.note}`,
   `step.action=='inspect'`) in addition to the default `{item.*}` form.
 
+### Math-modeling team example
+
+`math-modeling` is a larger dynamic-static example: one advisor (`decision` node) leads
+six static capability subflows:
+
+| static subflow | capability | main artifact |
+|---|---|---|
+| `scout` | read the problem, search information, extract data/assumptions | `01-scout.md` |
+| `research` | compare modeling approaches and recommend one | `02-research.md` |
+| `math` | pure mathematical modeling, derivation and proofs | `03-math.md` |
+| `code` | implement and run the model in Python, validate results | `solution/solve.py`, `solution/results.json`, `04-code.md` |
+| `write` | write the complete paper | `paper/paper.md` |
+| `review` | review the paper and return accept/revise/reject | `paper/review-<iteration>.md` |
+
+The advisor sees stage summaries, iteration numbers and review issues; it routes to one
+static subflow at a time and loops (max 20 rounds). On `revise`/`reject` it can send the
+team back to any upstream stage; the later stages then follow according to freshness of
+the artifacts. Only an `accept` verdict followed by an advisor `stop` makes the run
+`completed`; hitting the loop cap leaves `status: incomplete`. The project directory must
+be inside the session workspace. The `code` subflow invokes `python`, so Python 3 must
+be available on PATH. Because capability subflows are independent child runs with
+separate workspaces while the project directory is shared, this example opts its advisor
+and member agents into `sandbox: 'danger-full-access'`; a production host should instead
+provide an explicit shared workspace/file service if that access is unacceptable.
+
 ### Supervisor tick / ledger contract
 
 For unattended operation, run the supervisor as **bounded ticks** rather than a long-lived flow:
@@ -408,7 +434,7 @@ node scripts/prune-runs.mjs --workspace <workspace> [--flow <name>] \
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.29.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.30.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"

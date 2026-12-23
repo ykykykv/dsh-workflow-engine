@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.29
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.29
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.30
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.30
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.29.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.30.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -37,6 +37,7 @@ run_workflow flow: 'roundtable' input: { topic: '团队是否应该引入每日�
 run_workflow flow: 'file-inspect' input: { file: './docs/notes.md', dir: './docs' }
 run_workflow flow: 'dynamic-plan' input: { goal: '解释发布计划' }          # agent 生成计划 → 静态子流程
 run_workflow flow: 'dynamic-supervisor' input: { goal: '梳理待办', ledgerPath: './ledger.json' }
+run_workflow flow: 'math-modeling' input: { problem: '@file:./problem.md', projectDir: './modeling-project' }
 run_workflow flow: '/abs/path/to/my-flow'
 run_workflow flow: './my-flow'                 # 相对当前会话工作区
 run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导入 txt/md 文件作为提示词
@@ -182,6 +183,23 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - **`dynamic-plan`** —— agent 以数据形式生成计划；静态 `map`/`branch` 骨架把每一步交给静态子流程（`inspect` 使用声明的本地 `command` 依赖，`summarize` 使用带本地 import 的 `code` 模块）。演示静态图 + 动态 agent 输出，并把 child run 放进 `children` 返回。
 - **`dynamic-supervisor`** —— 确定性的静态 tick：`command` 节点读写 JSON 账本（声明的依赖），`code` 规则选择 `inspect`/`summarize`，静态子流程执行。使用 `input: { goal, ledgerPath }`；不依赖 LLM 即可运行，展示 supervisor 骨架。
 - 模板/谓词除默认 `{item.*}` 外，也支持 map `as` 别名的字段访问（`{step.note}`、`step.action=='inspect'`）。
+
+### 数学建模团队示例
+
+`math-modeling` 是一个更大的动态静态示例：一名导师（`decision` 节点）带领六个静态能力子流程：
+
+| 静态子流程 | 能力 | 主要产物 |
+|---|---|---|
+| `scout` | 读懂题目、信息搜索、提炼数据/假设 | `01-scout.md` |
+| `research` | 比较建模方案并给出推荐 | `02-research.md` |
+| `math` | 纯数学建模、推导与证明 | `03-math.md` |
+| `code` | 用 Python 实现并运行模型、验收结果 | `solution/solve.py`、`solution/results.json`、`04-code.md` |
+| `write` | 写完整建模论文 | `paper/paper.md` |
+| `review` | 审稿并返回 accept/revise/reject | `paper/review-<iteration>.md` |
+
+导师读取各阶段摘要、iteration 和审稿 issues，每次只路由到一个静态子流程并循环（最多 20 轮）。审稿为 `revise`/`reject` 时，导师可以把团队退回任上游阶段，之后按产物新鲜度继续后续阶段；只有审稿 `accept` 后导师选择 `stop` 才会把 run 标为 `completed`，到达 20 轮上限仍未通过则状态为 `incomplete`。项目目录必须在会话工作区内；`code` 子流程会调用 `python`，因此 PATH 上要有 Python 3。
+
+由于六个静态能力是独立 child run、各自有独立 workspace，而项目文件需要跨阶段共享，本示例的导师和成员 agent 显式设置了 `sandbox: 'danger-full-access'`。如果生产环境不接受该权限，应由宿主提供显式的共享工作区/文件服务，而不是把 `projectDir` 指向 child workspace 之外。
 
 ### supervisor tick / 账本契约
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.0.30 — 2026-12-23 (unreleased)
+
+### Added
+
+- `math-modeling` example: an advisor-led research team built from a static decision loop
+  and six static capability subflows:
+  - `scout` (problem understanding and information research),
+  - `research` (modeling approach comparison),
+  - `math` (pure mathematical modeling and derivation),
+  - `code` (Python implementation, execution and result verification),
+  - `write` (paper writing),
+  - `review` (review with accept/revise/reject verdict).
+- The advisor sees stage summaries, iteration numbers and review issues; review failures
+  can send the team back to any upstream stage while later stages cascade by artifact
+  freshness. A bounded 20-round loop prevents runaway runs.
+
+### Verification
+
+- 21 unit-test files / 181 tests, including load/validation of the new example and its
+  static subflows.
+- 24 compatibility probes on dsh 0.2.1-rc.2 and 0.3.0-rc.1; 2/2 cross-process probes on
+  both versions.
+- End-to-end demo on dsh 0.3.0-rc.1 solved a two-product linear-programming problem:
+  the advisor ran 8 rounds, sent the code stage back after the verifier found a
+  figure/data error, then completed write → review with an `accept` verdict and produced
+  `paper/paper.md` (local run `mxznyd9e-51a8pb12`).
+
 ## 0.0.29 — 2026-12-23 (unreleased)
 
 ### Added

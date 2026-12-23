@@ -15,6 +15,7 @@ const EXAMPLES = [
   'file-inspect',
   'dynamic-plan',
   'dynamic-supervisor',
+  'math-modeling',
 ]
 
 const REQUIRED_INPUT: Record<string, Record<string, unknown>> = {
@@ -26,6 +27,7 @@ const REQUIRED_INPUT: Record<string, Record<string, unknown>> = {
   'file-inspect': { file: './notes.md' },
   'dynamic-plan': { goal: 'demonstrate a static skeleton with a generated plan' },
   'dynamic-supervisor': { goal: 'demonstrate a static supervisor tick', ledgerPath: './ledger.json' },
+  'math-modeling': { problem: 'demonstrate a supervised modeling workflow', projectDir: './modeling-test' },
 }
 
 describe('examples', () => {
