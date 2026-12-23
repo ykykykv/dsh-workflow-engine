@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.28
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.28
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.29
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.29
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.28.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.29.tgz
 ```
 
 Verify the row is composed:
@@ -53,6 +53,8 @@ run_workflow flow: 'analysis-report' input: { subject: '竞品分析', sourceDir
 run_workflow flow: 'task-decomposition' input: { bigTask: 'ship a release' }
 run_workflow flow: 'roundtable' input: { topic: 'should we adopt Conventional Commits' }
 run_workflow flow: 'file-inspect' input: { file: './docs/notes.md', dir: './docs' }
+run_workflow flow: 'dynamic-plan' input: { goal: 'explain the release plan' }        # agent plan → static subflows
+run_workflow flow: 'dynamic-supervisor' input: { goal: 'triage the backlog', ledgerPath: './ledger.json' }
 run_workflow flow: '/abs/path/to/my-flow'    # any directory with agents.js + flow.spec.js
 run_workflow flow: './my-flow'               # relative to the session workspace
 run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # import a txt/md file as the prompt
@@ -328,6 +330,19 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - The final cycle always produces a root status report (proved/refuted/open gaps/next actions) so
   the run returns to the original root target instead of drifting.
 
+### Dynamic-static examples
+
+- **`dynamic-plan`** — an agent returns a plan as data; a static `map`/`branch` skeleton executes
+  each step against static subflows (`inspect` via a declared local `command` dependency,
+  `summarize` via a `code` module with a local import). It shows the static graph plus dynamic
+  agent output, and returns the child runs in `children`.
+- **`dynamic-supervisor`** — a deterministic static tick: `command` nodes load/update a JSON
+  ledger (declared dependency), `code` rules choose `inspect`/`summarize`, and static subflows
+  execute the steps. Use it with `input: { goal, ledgerPath }`; it demonstrates a supervisor
+  skeleton without any LLM dependency.
+- Template/predicate lookups support map `as` aliases with fields (`{step.note}`,
+  `step.action=='inspect'`) in addition to the default `{item.*}` form.
+
 ### Supervisor tick / ledger contract
 
 For unattended operation, run the supervisor as **bounded ticks** rather than a long-lived flow:
@@ -393,7 +408,7 @@ node scripts/prune-runs.mjs --workspace <workspace> [--flow <name>] \
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.28.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.29.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"

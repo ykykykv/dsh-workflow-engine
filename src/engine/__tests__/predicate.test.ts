@@ -15,6 +15,11 @@ describe('predicate', () => {
     expect(evalPredicate('count>=3', { state: { count: 2 } }, readers)).toBe(false)
     expect(evalPredicate('name=="a"', { state: { name: 'b' } }, readers)).toBe(false)
   })
+  it('resolves fields of a map `as` alias', () => {
+    const env = { state: { step: { action: 'wrong' } }, step: { action: 'inspect' } }
+    expect(evalPredicate("step.action=='inspect'", env, readers)).toBe(true)
+    expect(evalPredicate("step.action=='wrong'", env, readers)).toBe(false)
+  })
   it('supports negation and boolean logic', () => {
     expect(evalPredicate('!splitReview.ok', { state: { splitReview: { ok: false } } }, readers)).toBe(true)
     expect(evalPredicate('a==1 && b==2', { state: { a: 1, b: 2 } }, readers)).toBe(true)

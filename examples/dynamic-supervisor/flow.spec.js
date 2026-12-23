@@ -1,0 +1,45 @@
+// dynamic-supervisor: a static tick skeleton driven by a small external JSON
+// ledger. Rules in code choose the action; static subflows execute it.
+export default {
+  name: 'dynamic-supervisor',
+  description: 'Static supervisor/tick skeleton with a JSON ledger and static subflow capabilities. Input contract: input.goal (required string), input.ledgerPath (required path).',
+  state: {
+    goal: { type: 'string', required: true },
+    ledgerPath: { type: 'string', required: true, path: true },
+    ledger: { type: 'json' },
+    action: { type: 'string' },
+    result: { type: 'json' },
+    done: { type: 'boolean' },
+    status: { type: 'string' },
+  },
+  defaults: { timeoutMs: 60000, runTimeoutMs: 120000 },
+  onError: { kind: 'abort' },
+  entry: 'start',
+  nodes: {
+    start: { kind: 'sequence', nodes: ['init', 'loop', 'finish'] },
+    init: { kind: 'set', assign: { done: 'false' } },
+    loop: { kind: 'loop', until: 'done==true', maxIter: 5, body: ['load', 'route'] },
+    load: {
+      kind: 'command',
+      run: process.execPath,
+      args: ['./tools/ledger.mjs', 'load', '{state.ledgerPath}', '{state.goal}'],
+      dependencies: ['./tools/ledger.mjs'],
+      store: 'ledger',
+    },
+    route: { kind: 'branch', if: "ledger.status=='done'", then: 'stop', else: 'work' },
+    stop: { kind: 'set', assign: { done: 'true' } },
+    work: { kind: 'sequence', nodes: ['plan', 'choose', 'record'] },
+    plan: { kind: 'code', run: { module: './code/pick.mjs' }, store: 'action' },
+    choose: { kind: 'branch', if: "action=='inspect'", then: 'inspectCall', else: 'summarizeCall' },
+    inspectCall: { kind: 'flow', flow: './inspect', input: { note: '{state.goal}' }, store: 'result' },
+    summarizeCall: { kind: 'flow', flow: './summarize', input: { note: '{state.goal}' }, store: 'result' },
+    record: {
+      kind: 'command',
+      run: process.execPath,
+      args: ['./tools/ledger.mjs', 'record', '{state.ledgerPath}', '{state.goal}', '{state.action}', '{state.result}'],
+      dependencies: ['./tools/ledger.mjs'],
+      store: 'ledger',
+    },
+    finish: { kind: 'set', assign: { status: 'complete' } },
+  },
+}

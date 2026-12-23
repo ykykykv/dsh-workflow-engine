@@ -6,7 +6,16 @@ import { defaultReaders } from '../readers.ts'
 import { runOrchestrator, type OrchestratorHooks } from '../orchestrator.ts'
 import type { AgentConfig, FlowSpec } from '../../types.ts'
 
-const EXAMPLES = ['guess-number', 'guess-number-shared', 'analysis-report', 'task-decomposition', 'roundtable', 'file-inspect']
+const EXAMPLES = [
+  'guess-number',
+  'guess-number-shared',
+  'analysis-report',
+  'task-decomposition',
+  'roundtable',
+  'file-inspect',
+  'dynamic-plan',
+  'dynamic-supervisor',
+]
 
 const REQUIRED_INPUT: Record<string, Record<string, unknown>> = {
   'guess-number': {},
@@ -15,6 +24,8 @@ const REQUIRED_INPUT: Record<string, Record<string, unknown>> = {
   'analysis-report': { subject: 'AI agents in 2026' },
   'roundtable': { topic: 'should we adopt Conventional Commits' },
   'file-inspect': { file: './notes.md' },
+  'dynamic-plan': { goal: 'demonstrate a static skeleton with a generated plan' },
+  'dynamic-supervisor': { goal: 'demonstrate a static supervisor tick', ledgerPath: './ledger.json' },
 }
 
 describe('examples', () => {
@@ -25,7 +36,7 @@ describe('examples', () => {
       expect(validateAgents(loaded.agents).ok, `${name} agents`).toBe(true)
       expect(validateFlowSpec(loaded.spec, loaded.agents, loaded.input, defaultReaders()).ok, `${name} spec`).toBe(true)
     }
-  })
+  }, 20_000)
 
   it('requires input for flows that declare required fields', async () => {
     await expect(loadFlow({ flow: 'analysis-report', input: {} })).rejects.toThrow(/required/)

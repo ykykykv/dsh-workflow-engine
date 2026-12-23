@@ -241,6 +241,35 @@ describe('loader', () => {
     expect(hashSpec(second.spec, second.agents, second.bundle)).not.toBe(before)
   })
 
+  it('hashes transitive local imports of per-agent tool modules', async () => {
+    const parent = mkdtempSync(join(tmpdir(), 'wfe-tool-imports-'))
+    const dir = join(parent, 'flow')
+    const toolDir = join(parent, 'tools')
+    mkdirSync(dir)
+    mkdirSync(toolDir, { recursive: true })
+    const tool = join(toolDir, 'tool.js')
+    const helper = join(toolDir, 'helper.js')
+    writeFileSync(tool, "import { value } from './helper.js'\nexport function apply() { return value }")
+    writeFileSync(helper, 'export const value = 1')
+    writeFileSync(join(dir, 'agents.js'), `export const agents = {
+      w: { id: 'w', persona: 'p', model: { provider: 'p', model: 'm' }, memory: 'none',
+           tools: [${JSON.stringify(tool)}] },
+    }`)
+    writeFileSync(join(dir, 'flow.spec.js'), `export default {
+      name: 'tmp-tool-imports', state: {}, entry: 'main',
+      nodes: { main: { kind: 'set', assign: { x: '1' } } },
+    }`)
+    const first = await loadFlow({ flow: dir })
+    expect(first.bundle.map(entry => entry.file)).toEqual(expect.arrayContaining([
+      tool.split('\\').join('/'),
+      helper.split('\\').join('/'),
+    ]))
+    const before = hashSpec(first.spec, first.agents, first.bundle)
+    writeFileSync(helper, 'export const value = 2')
+    const second = await loadFlow({ flow: dir })
+    expect(hashSpec(second.spec, second.agents, second.bundle)).not.toBe(before)
+  })
+
   it('hashes transitive local imports of code modules and fails unresolved imports', async () => {
     const parent = mkdtempSync(join(tmpdir(), 'wfe-imports-'))
     const dir = join(parent, 'flow')

@@ -60,6 +60,12 @@ function resolveToken(t: string, env: EvalEnv, readers: ReaderRegistry): unknown
   // bare variable or bare dotted path (resolved against env.state).
   if (/^[a-zA-Z_][a-zA-Z0-9_.\[\]]*$/.test(t)) {
     if (t in env) return env[t]
+    const aliasHead = /^([a-zA-Z_][a-zA-Z0-9_]*)([.\[])/.exec(t)
+    if (aliasHead !== null && aliasHead[1]! in env) {
+      const head = aliasHead[1]!
+      const rest = t.slice(head.length)
+      return getPath(env[head], rest.startsWith('.') ? rest.slice(1) : rest)
+    }
     return getPath(env.state, t)
   }
   return undefined

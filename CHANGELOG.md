@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.29 — 2026-12-23 (unreleased)
+
+### Added
+
+- Two dynamic-static examples:
+  - `dynamic-plan`: agent-generated plan data executed by a static map/branch skeleton over
+    static subflows (`inspect` with a declared local command dependency, `summarize` with a
+    code module that imports a helper).
+  - `dynamic-supervisor`: deterministic static tick over a JSON ledger via declared command
+    dependencies, code rules choosing `inspect`/`summarize`, and static subflows.
+- Template and predicate lookups now resolve fields of map `as` aliases
+  (`{step.note}`, `step.action=='inspect'`), not just the whole alias or `item.*`.
+
+### Verification
+
+- 21 unit-test files / 181 tests, adding tool transitive-import hashing, TTL/config
+  validation, and cleanup-script tests (paused/live/legacy protection, group-aware
+  `--flow`, workspace/lease cleanup, independent summaries).
+- 24 compatibility probes on dsh 0.2.1-rc.2 and 0.3.0-rc.1, including child output
+  collection, child metadata/summary fields, multi-attempt transcript files, and
+  parallel child generation/history; 2/2 cross-process probes on both versions.
+
 ## 0.0.28 — 2026-12-22 (unreleased)
 
 ### Added

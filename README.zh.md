@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.28
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.28
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.29
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.29
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.28.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.29.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -35,6 +35,8 @@ run_workflow flow: 'analysis-report' input: { subject: '竞品分析', sourceDir
 run_workflow flow: 'task-decomposition' input: { bigTask: 'ship a release' }
 run_workflow flow: 'roundtable' input: { topic: '团队是否应该引入每日站会' }
 run_workflow flow: 'file-inspect' input: { file: './docs/notes.md', dir: './docs' }
+run_workflow flow: 'dynamic-plan' input: { goal: '解释发布计划' }          # agent 生成计划 → 静态子流程
+run_workflow flow: 'dynamic-supervisor' input: { goal: '梳理待办', ledgerPath: './ledger.json' }
 run_workflow flow: '/abs/path/to/my-flow'
 run_workflow flow: './my-flow'                 # 相对当前会话工作区
 run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导入 txt/md 文件作为提示词
@@ -174,6 +176,12 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 - 所有账本写入都要用 `DSH_WORKFLOW_IDEMPOTENCY_KEY`（或 cycle/业务 key）做幂等；续跑是 at-least-once。
 - 确定性规则（`code`：依赖/required/覆盖检查、停止条件、stall 计数）决定**是否继续**；规则不明确时由 agent 决定**往哪走**（target/action）。条件/可选步骤用 `when`/`optional`，可复用能力用 `subflow`。
 - 每轮最终都产出一份 root 状态报告（proved/refuted/未闭 gap/下一步），让运行回到原始 root 目标而不是漂移。
+
+### 动态静态示例
+
+- **`dynamic-plan`** —— agent 以数据形式生成计划；静态 `map`/`branch` 骨架把每一步交给静态子流程（`inspect` 使用声明的本地 `command` 依赖，`summarize` 使用带本地 import 的 `code` 模块）。演示静态图 + 动态 agent 输出，并把 child run 放进 `children` 返回。
+- **`dynamic-supervisor`** —— 确定性的静态 tick：`command` 节点读写 JSON 账本（声明的依赖），`code` 规则选择 `inspect`/`summarize`，静态子流程执行。使用 `input: { goal, ledgerPath }`；不依赖 LLM 即可运行，展示 supervisor 骨架。
+- 模板/谓词除默认 `{item.*}` 外，也支持 map `as` 别名的字段访问（`{step.note}`、`step.action=='inspect'`）。
 
 ### supervisor tick / 账本契约
 

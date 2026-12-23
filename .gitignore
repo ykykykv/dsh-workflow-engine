@@ -36,4 +36,14 @@ lib/
 /compat-crash/
 /compat-subflow-agent/
 /compat-subflow-parallel/
+/compat-child-outputs/
+/compat-child-outputs-child/
+/compat-child-parallel-pause/
+/compat-child-parallel-pause-child/
 /compat-child-agent/
+/dynamic-plan/
+/dynamic-supervisor/
+/dynamic-plan-inspect/
+/dynamic-plan-summarize/
+/dynamic-supervisor-inspect/
+/dynamic-supervisor-summarize/

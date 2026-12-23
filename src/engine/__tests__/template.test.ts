@@ -15,6 +15,10 @@ describe('template', () => {
   it('renders loopIndex', () => {
     expect(renderTemplate('i={loopIndex}', { state: {}, loopIndex: 3 }, readers)).toBe('i=3')
   })
+  it('renders fields of a map `as` alias and array indices', () => {
+    const env = { state: {}, step: { note: 'hello', tags: ['a', 'b'] } }
+    expect(renderTemplate('{step.note} {step.tags[1]}', env, readers)).toBe('hello b')
+  })
   it('tolerates missing paths and optional segments', () => {
     const env = { state: { a: {} } }
     expect(renderTemplate('[{state.nope}]', env, readers)).toBe('[]')

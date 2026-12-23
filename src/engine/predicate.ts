@@ -78,6 +78,8 @@ function parsePrimary(sc: Scanner, env: EvalEnv, readers: ReaderRegistry): unkno
 function rootFor(path: string, env: EvalEnv): unknown {
   if (path === 'state' || path.startsWith('state.')) return env.state
   if (path === 'item' || path.startsWith('item.')) return env.item
+  const head = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(path)?.[0]
+  if (head !== undefined && head in env) return env
   return env.state
 }
 
