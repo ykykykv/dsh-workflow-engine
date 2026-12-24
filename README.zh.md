@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.32
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.32
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.33
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.33
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.32.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.33.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -48,23 +48,25 @@ run_workflow flow: './game' input: { subject: '@file:./docs/需求.md' }   # 导
 - `flow` 解析顺序：内置名 → 绝对路径 → **相对当前会话工作区**的路径；找不到目录或 `agents.js`/`flow.spec.js` 时报错。**内置 flow 在插件包内**（`…/dsh-workflow-engine/examples/`），不在工作区（工作区只有物化参考快照）。用 `run_workflow flow: 'list'` 列出内置 flow 名。
 - `input`：spec 中标记 `required: true` 的字段必须提供（如 `bigTask`、`subject`）；字符串值以 `@file:<路径>` 开头时，引擎把该 txt/markdown 文件内容读入（相对工作区或绝对，1 MiB 上限）。字符串字段声明 `path: true` 表示它是文件路径：加载时相对路径会按**会话工作区**解析成绝对路径，因为每个成员 agent 的 cwd 是各自隔离的运行工作区（`<工作区>/<flowId>/runs/<runId>/workspace/<agent>`）。
 - `outputDir`：flow 声明的 `outputs` 复制到的目录（绝对或相对工作区；默认 `<工作区>/<flowId>/output`）
-- `background`：true 时把这次 run 注册成 `ctx.jobs` 的后台 job，立即返回 `{ stopReason:'started', jobId, runId }`，不再占住父回合；必须有正的运行预算（flow 的 `defaults.runTimeoutMs` 或插件 `runTimeoutMs`）
+- `background`：省略或 `'auto'` 时，若运行预算达到 `autoBackgroundThresholdMs`（默认 5 分钟），自动注册成受管 `ctx.jobs` 后台 job 并立即返回；`false`/`'foreground'` 强制前台，`true`/`'background'` 强制后台。后台 job 必须有正的运行预算（flow 的 `defaults.runTimeoutMs` 或插件 `runTimeoutMs`）
 - `autoResume`：仅后台有效，`paused` 时自动续跑的次数（`0`–`3`，默认 `0`）；每次续跑都花一个新预算窗口，因此也是 token 上限
 - `takeover`：接管崩溃进程留下的过期租约（默认 false；租约还活着时会被拒绝）
+- `inspect`：只返回该 flow 的能力清单，不审批、不启动运行
 
 返回：`{ stopReason, runId, result?, outputs?, error?, message?, checkpointPath? }`；`outputs` 为 `[{from, to}]` 报告文件映射；长任务到 `runTimeoutMs` 返回 `paused` + `runId`，`message` 给出续跑命令，再用同一 `flow` + `resumeRunId` 续跑。
 
 ### 后台运行
 
-`background: true` 后：调用立即返回 jobId，run 在回合结束后继续跑；用 `job_output` 看进度/结果、`job_kill` 停止。phase 变化写进 job 进度行，`tool-workflow/*` 日志进 job 输出环。job 完成后结果与前台调用同一份 JSON。
+长预算 flow（`runTimeoutMs >= autoBackgroundThresholdMs`）在省略 `background` 或传 `'auto'` 时自动使用受管 `ctx.jobs`：调用立即返回 `{ stopReason:'started', jobId, runId, capabilities, approval }`，run 在回合结束后继续跑；用 `job_output` 看进度/结果、`job_kill` 停止。phase 变化写进 job 进度行，`tool-workflow/*` 日志进 job 输出环。job 完成后结果与前台调用同一份 JSON。
 
 - **必须给预算**：没有正 `runTimeoutMs` 的后台 run 会被拒绝（无人看管的无界运行会烧 token）。
 - **`paused` 结算为 job 的 `failed`**，detail 形如 `paused: … (runId=…)`——job 词汇里没有 paused。需要自动接续就传 `autoResume`（≤3）。
 - **一个 run 只有一个写者**：每次运行持有 `runs/<runId>/lease.json`（心跳/TTL 可配置，默认 5s/30s）。后台 job 持有期间手动 `resumeRunId` 会被明确拒绝；崩溃留下的过期租约需要 `takeover: true`。
+- 需要同步等待时显式传 `background: false`。
 
 ### 插件配置
 
-`apply(ctx, config)` 支持：`defaultTimeoutMs`（默认 120000）、`maxTimeoutMs`（600000）、`runTimeoutMs`（0）、`maxResultChars`（20000）、`defaultExample`（guess-number）、`leaseTtlMs`（30000）、`leaseHeartbeatMs`（5000，必须小于 `leaseTtlMs`）。跨进程测试可用环境变量 `DSH_WORKFLOW_LEASE_TTL_MS` / `DSH_WORKFLOW_LEASE_HEARTBEAT_MS` 覆盖租约配置（优先级：环境变量 > 插件配置 > 默认值），父 run 与 child run 共用。
+`apply(ctx, config)` 支持：`defaultTimeoutMs`（默认 120000）、`maxTimeoutMs`（600000）、`runTimeoutMs`（0）、`maxResultChars`（20000）、`defaultExample`（guess-number）、`leaseTtlMs`（30000）、`leaseHeartbeatMs`（5000，必须小于 `leaseTtlMs`）、`autoBackgroundThresholdMs`（300000；`0` 表示所有正预算 run 都自动后台）。跨进程测试可用环境变量 `DSH_WORKFLOW_LEASE_TTL_MS` / `DSH_WORKFLOW_LEASE_HEARTBEAT_MS` 覆盖租约配置（优先级：环境变量 > 插件配置 > 默认值），父 run 与 child run 共用。
 
 ## 编写 flow
 
@@ -216,7 +218,7 @@ loadLedger(command) → auditPlan(code/agent) → chooseTarget(code + agent)
 
 ### 运行元数据、transcript 与清理
 
-- `run.json` 在 run 开始时及每次 pause/resume/终态写入：`status`、`attempt`、时间、父子关联、child 调用/代际映射、transcript manifest、outputs、error、`usage`（累计 token）与 `artifacts`（共享工作区快照）；用于恢复/调度，放在 run 目录内。
+- `run.json` 在 run 开始时及每次 pause/resume/终态写入：`status`、`attempt`、时间、父子关联、child 调用/代际映射、transcript manifest、outputs、error、`usage`（累计 token）、`artifacts`（共享工作区快照）、`capabilities`（能力清单）与 `approval`（任务审批记录）；用于恢复/调度，放在 run 目录内。
 - `summary.json` 放在 `<flow>/summaries/<runId>.json`，不随 checkpoint/run 目录清理而消失；终态写入小结果摘要（`result` 超过 64 KiB 时存 `resultTruncated`、顶层 keys 与 SHA-256），以及 outputs/children/error。paused 只写 `run.json`。
 - transcript 按 attempt：`agents/attempt-<N>/<agent>.jsonl`（同一 attempt 多次调用用 `<agent>-2.jsonl` 等）；结果 key 为 `attempt-<N>/<agent>`（或 `...#2`），child 为 `childFlow@childRunId/attempt-<N>/<agent>`；旧 attempt 不覆盖。
 - 默认建议：terminal run 在所属顶层 flow 中保留最近 20 个 **或** 30 天内（并集）；paused/running 与 live lease 永不清理；child 跟随父组。terminal 的 workspace 与过期 lease 是临时产物；summary 同样默认保留策略但独立清理。
@@ -287,6 +289,37 @@ run 完成后引擎校验该 shape，缺失/类型不符会使 run 失败。团�
 
 - `defaults.maxTokens`：run 级 token 预算（成员 agent 调用累计）；超预算的调用以 `token budget exceeded` 失败，child flow 各自计数。
 - `run.json` 与 `summaries/<runId>.json` 增加 `usage`（input/output/cache/total token）和 `artifacts`（共享目录的 path/SHA-256/bytes/mtime 快照；排除引擎 lock/metadata、`.git`、`node_modules`）。这是快照清单，不是内容寻址 artifact store，也暂不自动判定旧审核失效；快照失败只记录日志，不把已完成的 run 变成错误。
+
+#### 能力清单、任务审批与 host 内执行
+
+引擎根据 flow 和 agents 递归派生能力清单（包含静态可达 subflow）：agent 与模型、宿主机/sandbox `command` 节点、`code` 节点、工具/插件/skill、共享写根、输出与限制。清单写入 `run.json`/summary，并显示在任务审批提示中。只查看不运行：
+
+```text
+run_workflow flow: '<flow>' inspect: true
+```
+
+flow 可以声明约束，实际节点超出约束时校验失败；顶层声明也会对静态可达 subflow 校验（`inspect` 仍校验结构/能力，但跳过输入状态校验，因此不必为读取清单准备必填 input）：
+
+```js
+capabilities: {
+  approval: 'task',          // 默认；'none' 表示信任该 flow
+  code: false,               // 禁止任何 code 节点
+  commands: 'sandboxed',     // none | sandboxed | host
+  models: ['deepseek-official/deepseek-v4-flash'],
+}
+```
+
+交互式 agent 调用会在 run 开始前通过 DSH approval 服务**每个任务审批一次**。审批覆盖整个任务，包括后台自动 resume；同一 host、同一 session 内暂停后手动 resume 复用进程内 grant，新 session 或 host 重启会重新询问。无 agent 的程序化 host 调用记录为 `unattended`；只有无需人工同意的可信 flow 才应使用 `capabilities.approval: 'none'`。审批记录和清单 hash 写入 `run.json`。
+
+插件还提供 host 内原生服务：
+
+```js
+const workflows = ctx.get('workflowTasks')
+await workflows.list()
+await workflows.run({ flow: 'math-modeling' }, { agent, signal })
+```
+
+`run()` 在当前 DSH host 中执行（不启动第二个 host），返回与工具相同、受 `maxResultChars` 限制的 JSON 字符串。传入 `agent` 的服务调用走同样的任务审批；不传 agent 则是 unattended host 调用。
 
 **报告/文件输出**：flow 顶部声明 `outputs: ['<路径模板>']`（模板可用 `{state,flowId,runId}`），引擎 run 结束后把文件复制到 `outputDir/<runId>/`（默认 `<工作区>/<flowId>/output/<runId>/`），结果返回 `outputs` 映射。推荐写法：写报告的 agent 把文件写进自己的工作区（写权限天然），flow 把该文件声明为 output，引擎搬运到稳定位置。
 

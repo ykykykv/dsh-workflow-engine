@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateFlowSpec, validateAgents, assertSafeId, validateStateAgainstShape } from '../validate.ts'
+import { validateFlowSpec, validateAgents, validateCapabilityAggregate, assertSafeId, validateStateAgainstShape } from '../validate.ts'
 import { defaultReaders } from '../readers.ts'
 import type { AgentConfig, FlowSpec } from '../../types.ts'
 
@@ -80,6 +80,48 @@ describe('validate', () => {
     const loopResult = validateFlowSpec(loop, {}, {}, readers)
     expect(loopResult.ok).toBe(false)
     expect(loopResult.errors.join('; ')).toContain('onExhausted')
+  })
+  it('enforces declared capability constraints', () => {
+    const flow: FlowSpec = {
+      ...base,
+      state: {},
+      capabilities: { code: false, commands: 'sandboxed', models: ['other/model'] },
+      entry: 'main',
+      nodes: {
+        main: {
+          kind: 'sequence',
+          nodes: [
+            { kind: 'command', run: process.execPath },
+            { kind: 'command', run: process.execPath, sandbox: 'read-only' },
+            { kind: 'code', run: 'return {}' },
+          ],
+        },
+      },
+    }
+    const result = validateFlowSpec(flow, agents, {}, readers)
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('; ')).toContain('code=false')
+    expect(result.errors.join('; ')).toContain('commands=sandboxed')
+    expect(result.errors.join('; ')).toContain('does not include agent')
+  })
+  it('validates a top-level capability declaration against subflow capabilities', () => {
+    const top: FlowSpec = {
+      ...base,
+      name: 'top',
+      state: {},
+      capabilities: { code: false },
+      entry: 'main',
+      nodes: { main: { kind: 'fail', message: 'x' } },
+    }
+    const child: FlowSpec = {
+      name: 'child',
+      state: {},
+      entry: 'main',
+      nodes: { main: { kind: 'code', run: 'return {}' } },
+    }
+    const errors: string[] = []
+    validateCapabilityAggregate(top, agents, [{ spec: child, agents }], errors)
+    expect(errors.join('; ')).toContain('code=false')
   })
   it('rejects a loop without maxIter', () => {
     const spec: FlowSpec = {

@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.0.33 — 2026-12-24
+
+### Added
+
+- Host-native execution API: the plugin provides `ctx.workflowTasks` with `list()`
+  and `run(args, { agent?, signal? })`, executing in the current DSH host without a
+  second host process. The existing `run_workflow` tool remains the agent-facing
+  entry point.
+- Task-level approval: interactive agent calls ask DSH's approval service once per
+  workflow task before starting. The decision, manifest hash and source are stored
+  in `run.json` and summaries. Paused tasks resumed in the same host/session reuse
+  the in-process grant; background auto-resumes never re-prompt. A new session or
+  host restart asks again.
+- Capability manifest: derived from the flow, agents and statically reachable
+  subflows (agents/models, tool/plugin/skill usage, host vs sandboxed commands,
+  code nodes, write scopes, outputs and limits). `run_workflow inspect: true`
+  returns it without approval or execution; it is also recorded in run metadata.
+- Optional `flow.capabilities` declarations constrain the task: `approval`
+  (`task`/`none`), `code`, `commands` (`none`/`sandboxed`/`host`) and allowed
+  `models`. Top-level declarations are also checked against subflow capabilities.
+- Long-budget runs automatically use managed `ctx.jobs` background jobs when
+  `background` is omitted or `'auto'` and the run budget reaches
+  `autoBackgroundThresholdMs` (configurable; default 300000 ms). `false` /
+  `'foreground'` and `true` / `'background'` force either path. Background start
+  results include `capabilities` and `approval`.
+
+### Verification
+
+- 27 unit-test files / 216 tests.
+- 34/34 compatibility probes on dsh 0.2.1-rc.2 and 0.3.0-rc.1, including host
+  service execution, capability inspection, automatic background selection and
+  existing regressions.
+
 ## 0.0.32 — 2026-12-23 (unreleased)
 
 ### Added

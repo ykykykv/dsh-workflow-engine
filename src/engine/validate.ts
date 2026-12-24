@@ -5,9 +5,10 @@
  */
 
 import { isAbsolute } from 'node:path'
-import type { AgentConfig, FlowNode, FlowSpec, StateFieldSpec } from '../types.ts'
+import type { AgentConfig, CapabilityManifest, FlowNode, FlowSpec, StateFieldSpec } from '../types.ts'
 import { checkTemplate } from './template.ts'
 import { checkPredicate } from './predicate.ts'
+import { buildCapabilityManifest, type CapabilitySource } from './capabilities.ts'
 import type { ReaderRegistry } from './template.ts'
 
 export interface ValidationResult {
@@ -217,6 +218,30 @@ export function validateFlowSpec(
       errors.push('spec.returns must be a state shape object')
     } else {
       for (const [k, f] of Object.entries(spec.returns)) validateStateField(k, f, errors)
+    }
+  }
+  if (spec.capabilities !== undefined) {
+    const c = spec.capabilities
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) {
+      errors.push('spec.capabilities must be an object')
+    } else {
+      const known = new Set(['approval', 'code', 'commands', 'models'])
+      for (const key of Object.keys(c)) {
+        if (!known.has(key)) errors.push(`spec.capabilities: unknown field "${key}"`)
+      }
+      if (c.approval !== undefined && c.approval !== 'task' && c.approval !== 'none') {
+        errors.push("spec.capabilities.approval must be 'task' or 'none'")
+      }
+      if (c.code !== undefined && typeof c.code !== 'boolean') {
+        errors.push('spec.capabilities.code must be a boolean')
+      }
+      if (c.commands !== undefined && c.commands !== 'none' && c.commands !== 'sandboxed' && c.commands !== 'host') {
+        errors.push("spec.capabilities.commands must be 'none', 'sandboxed', or 'host'")
+      }
+      if (c.models !== undefined
+        && (!Array.isArray(c.models) || !c.models.every(model => typeof model === 'string' && model !== ''))) {
+        errors.push('spec.capabilities.models must be an array of non-empty provider/model strings')
+      }
     }
   }
 
@@ -475,7 +500,53 @@ export function validateFlowSpec(
     }
   }
 
+  if (spec.capabilities !== undefined
+    && spec.capabilities !== null
+    && typeof spec.capabilities === 'object'
+    && !Array.isArray(spec.capabilities)) {
+    const manifest = buildCapabilityManifest(spec, agents)
+    checkCapabilityConstraints(spec.capabilities, manifest, errors)
+  }
+
   return { ok: errors.length === 0, errors }
+}
+
+/** Check declared constraints against a manifest (own flow or aggregated tree). */
+function checkCapabilityConstraints(
+  c: NonNullable<FlowSpec['capabilities']>,
+  manifest: CapabilityManifest,
+  errors: string[],
+): void {
+  if (c.code === false && manifest.codeNodes > 0) {
+    errors.push('spec.capabilities.code=false but the flow contains code nodes')
+  }
+  if (c.commands === 'none'
+    && (manifest.commands.host.length > 0 || manifest.commands.sandboxed.length > 0)) {
+    errors.push('spec.capabilities.commands=none but the flow contains command nodes')
+  }
+  if (c.commands === 'sandboxed' && manifest.commands.host.length > 0) {
+    errors.push('spec.capabilities.commands=sandboxed but the flow contains host command node(s)')
+  }
+  if (Array.isArray(c.models)) {
+    const allowed = new Set(c.models)
+    for (const agent of manifest.agents) {
+      if (!allowed.has(agent.model)) {
+        errors.push(`spec.capabilities.models does not include agent ${agent.flow}/${agent.id} model "${agent.model}"`)
+      }
+    }
+  }
+}
+
+/** Validate a top-level declaration against statically reachable subflows too. */
+export function validateCapabilityAggregate(
+  spec: FlowSpec,
+  agents: Record<string, AgentConfig>,
+  subflows: readonly CapabilitySource[],
+  errors: string[],
+): void {
+  if (spec.capabilities === undefined) return
+  const manifest = buildCapabilityManifest(spec, agents, subflows)
+  checkCapabilityConstraints(spec.capabilities, manifest, errors)
 }
 
 /** Validate the agents config itself. */

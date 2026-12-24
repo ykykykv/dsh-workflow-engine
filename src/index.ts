@@ -6,11 +6,12 @@
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import type { AgentUsage, Checkpoint, EngineConfig, EvalEnv, FlowCallNode, RunChildSummary, RunWorkflowResult, RunWorkflowStarted, SandboxMode, StopReason } from './types.ts'
+import type { AgentUsage, CapabilityManifest, Checkpoint, EngineConfig, EvalEnv, FlowCallNode, RunChildSummary, RunWorkflowResult, RunWorkflowStarted, SandboxMode, StopReason, TaskApprovalInfo, WorkflowEngineService } from './types.ts'
 import { loadFlow, listBuiltins, resolveSubflowDir, type LoadedFlow } from './engine/loader.ts'
 import { materializeAgents } from './engine/materialize.ts'
 import { collectOutputs } from './engine/collect.ts'
@@ -25,6 +26,8 @@ import type { AgentPresetsLike } from './engine/preset-mount.ts'
 import { resolveEngineConfig, type ResolvedConfig } from './engine/config.ts'
 import { acquireLease, type Lease } from './engine/lease.ts'
 import { backgroundJobs, outcomeOf, runWithAutoResume, truncate, type JobOutcomeLike } from './engine/background.ts'
+import { buildCapabilityManifest, capabilityManifestHash } from './engine/capabilities.ts'
+import { ensureTaskApproval, TaskApprovalCache, type ApprovalServiceLike } from './engine/approval.ts'
 import { CodeFailError, executeCodeNode, type CodeNodeApi } from './engine/code.ts'
 import { getPath } from './engine/path.ts'
 import { renderTemplate } from './engine/template.ts'
@@ -112,19 +115,22 @@ function runLeasePath(workspaceRoot: string, flowId: string, runId: string): str
 
 export function apply(ctx: Context, config: Config = {}): void {
   const resolved = resolveEngineConfig(config)
+  const taskApprovals = new TaskApprovalCache()
 
   ctx.tools.register(defineTool({
     name: 'run_workflow',
     description:
-      'Run a declarative multi-agent workflow described by a flow spec (flow spec + agents config). ' +
+      'Run a declarative multi-agent workflow inside the current DSH host (no separate host process). ' +
       'Built-in flows are ALWAYS available by their bare name (e.g. flow: "task-decomposition") — do NOT search the ' +
       'filesystem for them and do NOT prefix them with ./ or a path; only use an absolute/workspace-relative path for ' +
       'flows YOU authored. flow: "list" returns the available built-in flow names. ' +
       'Supports serial/parallel/conditional/loop orchestration, schema-validated decision agents, checkpoint ' +
       'pause-resume by runId, per-agent memory, and collected report outputs. Long workflows return "paused" with a ' +
       'runId when runTimeoutMs elapses; resume with the same flow and resumeRunId. ' +
-      'Set background: true to register the run as a background job and return a jobId immediately (the flow needs a ' +
-      'positive run budget); check it with job_output, stop it with job_kill. ' +
+      'Long runs are automatically registered as managed background jobs when their run budget reaches ' +
+      'autoBackgroundThresholdMs; set background:false to force the current turn, true to force a job, or ' +
+      'background:"auto" to request automatic selection. The task asks for one capability-based approval before it starts; ' +
+      'resuming in the same host/session reuses that grant. ' +
       'When the user describes a task in natural language, map it onto the flow\'s input fields; if unsure of the ' +
       'field names, read the flow\'s flow.spec.js (its description declares the required/optional input contract).',
     parameters: {
@@ -133,16 +139,40 @@ export function apply(ctx: Context, config: Config = {}): void {
       resumeRunId: { type: 'string', description: 'Resume a paused/interrupted run by its id.' },
       resumeStrict: { type: 'boolean', description: 'Resume even when the spec changed (default false).' },
       outputDir: { type: 'string', description: 'Directory the flow\'s declared outputs are copied to (absolute or relative to the session workspace). Default: <workspace>/<flowId>/output.' },
-      background: { type: 'boolean', description: 'Run as a background job and return a jobId immediately instead of holding the turn. Needs a positive run budget (spec defaults.runTimeoutMs or plugin runTimeoutMs).' },
+      background: {
+        description: 'false: hold the current turn; true or "background": force a managed background job; "auto" or omitted: choose a managed background job when the run budget is at least autoBackgroundThresholdMs. Jobs need a positive run budget.',
+        oneOf: [
+          { type: 'boolean' },
+          { type: 'string', enum: ['auto', 'foreground', 'background'] },
+        ],
+      },
       autoResume: { type: 'integer', description: 'Background only: automatically resume a paused run up to this many times (0-3, default 0). Each resume spends a fresh budget window, so it also bounds token spend.' },
       takeover: { type: 'boolean', description: 'Take over an expired run lease left by a crashed process. Fails while the lease is still live.' },
+      inspect: { type: 'boolean', description: 'Return the derived capability manifest for the flow instead of starting a run or asking approval.' },
     },
     output: {
       schema: { type: 'string' },
       render: (_args, value) => [{ type: 'text', text: value }],
     },
-    execute: (args, exec) => runWorkflow(ctx, resolved, args as WorkflowArgs, exec),
+    execute: (args, exec) => runWorkflow(ctx, resolved, args as WorkflowArgs, exec, taskApprovals),
   }))
+
+  const service: WorkflowEngineService = {
+    list: () => listBuiltins(),
+    run: (args, options) => runWorkflow(
+      ctx,
+      resolved,
+      args as WorkflowArgs,
+      {
+        agent: options?.agent as Agent | undefined,
+        signal: options?.signal ?? new AbortController().signal,
+        callId: undefined,
+        rootCallId: undefined,
+      } as unknown as ToolRunContext,
+      taskApprovals,
+    ),
+  }
+  ctx.provide('workflowTasks', service)
 }
 
 interface WorkflowArgs {
@@ -154,6 +184,7 @@ interface WorkflowArgs {
   background?: unknown
   autoResume?: unknown
   takeover?: unknown
+  inspect?: unknown
 }
 
 interface ParsedArgs {
@@ -162,9 +193,10 @@ interface ParsedArgs {
   resumeRunId?: string
   resumeStrict: boolean
   outputDir?: string
-  background: boolean
+  backgroundMode: 'auto' | 'foreground' | 'background'
   autoResume: number
   takeover: boolean
+  inspect: boolean
 }
 
 function parseArgs(args: WorkflowArgs): ParsedArgs {
@@ -175,9 +207,12 @@ function parseArgs(args: WorkflowArgs): ParsedArgs {
     resumeRunId: typeof args.resumeRunId === 'string' && args.resumeRunId !== '' ? args.resumeRunId : undefined,
     resumeStrict: args.resumeStrict === true,
     outputDir: typeof args.outputDir === 'string' && args.outputDir !== '' ? args.outputDir : undefined,
-    background: args.background === true,
+    backgroundMode: args.background === true || args.background === 'background'
+      ? 'background'
+      : args.background === false || args.background === 'foreground' ? 'foreground' : 'auto',
     autoResume: Math.min(Math.max(autoResumeRaw, 0), MAX_AUTO_RESUME),
     takeover: args.takeover === true,
+    inspect: args.inspect === true,
   }
 }
 
@@ -203,6 +238,8 @@ interface RunControl {
   subflowDepth?: number
   /** Shared-project leases across this run tree (owned by the top-level run). */
   projectLocks?: ProjectLockRegistry
+  /** Task-level approval record propagated to child-run metadata. */
+  approval?: TaskApprovalInfo
 }
 
 interface ProjectLockRegistry {
@@ -210,15 +247,28 @@ interface ProjectLockRegistry {
   pending: Map<string, Promise<void>>
 }
 
-async function runWorkflow(ctx: Context, resolved: ResolvedConfig, args: WorkflowArgs, exec: ToolRunContext): Promise<string> {
+async function runWorkflow(
+  ctx: Context,
+  resolved: ResolvedConfig,
+  args: WorkflowArgs,
+  exec: ToolRunContext,
+  taskApprovals: TaskApprovalCache,
+): Promise<string> {
   const parsed = parseArgs(args)
+  let runId: string | null = parsed.resumeRunId ?? null
   try {
     if (parsed.flowRef === 'list') {
       const builtins = await listBuiltins()
       return truncate(JSON.stringify({ stopReason: 'completed', runId: null, result: { builtins } }, null, 2), resolved.maxResultChars)
     }
     const workspaceRoot = resolveWorkspaceRoot(ctx, exec)
-    const loaded = await loadFlow({ flow: parsed.flowRef, defaultName: resolved.defaultExample, input: parsed.input, baseDir: workspaceRoot })
+    const loaded = await loadFlow({
+      flow: parsed.flowRef,
+      defaultName: resolved.defaultExample,
+      input: parsed.input,
+      baseDir: workspaceRoot,
+      validateInput: !parsed.inspect,
+    })
     if (parsed.resumeRunId !== undefined) {
       const err = assertSafeId('resumeRunId', parsed.resumeRunId)
       if (err !== null) throw new Error(`run_workflow: ${err}`)
@@ -228,26 +278,63 @@ async function runWorkflow(ctx: Context, resolved: ResolvedConfig, args: Workflo
       }
     }
 
-    if (parsed.background) {
-      const started = await startBackground(ctx, resolved, loaded, workspaceRoot, parsed, exec)
+    const capabilities = buildCapabilityManifest(loaded.spec, loaded.agents, loaded.subflows)
+    const manifestHash = capabilityManifestHash(capabilities)
+    if (parsed.inspect) {
+      return truncate(JSON.stringify({
+        stopReason: 'completed',
+        runId: parsed.resumeRunId ?? null,
+        flowId: loaded.spec.name,
+        capabilities,
+        approval: {
+          mode: capabilities.approval,
+          required: capabilities.approval === 'task',
+          manifestHash,
+        },
+      }, null, 2), resolved.maxResultChars)
+    }
+
+    const resolvedRunId = parsed.resumeRunId ?? newRunId()
+    runId = resolvedRunId
+    const approval = await ensureTaskApproval({
+      mode: capabilities.approval,
+      manifest: capabilities,
+      runId: resolvedRunId,
+      agent: exec.agent,
+      approval: ctx.get('approval') as ApprovalServiceLike | undefined,
+      signal: exec.signal,
+      callId: exec.callId,
+      cache: taskApprovals,
+    })
+    const budget = loaded.spec.defaults?.runTimeoutMs ?? resolved.runTimeoutMs
+    const background = shouldUseBackground(
+      parsed.backgroundMode,
+      budget,
+      resolved.autoBackgroundThresholdMs,
+      backgroundJobs(ctx) !== undefined,
+    )
+    if (background) {
+      const started = await startBackground(
+        ctx, resolved, loaded, workspaceRoot, parsed, exec, resolvedRunId, capabilities, approval,
+      )
       return truncate(JSON.stringify(started, null, 2), resolved.maxResultChars)
     }
 
-    const runId = parsed.resumeRunId ?? newRunId()
     const lease = await acquireLease({
-      path: runLeasePath(workspaceRoot, loaded.spec.name, runId),
-      runId,
+      path: runLeasePath(workspaceRoot, loaded.spec.name, resolvedRunId),
+      runId: resolvedRunId,
       owner: `manual:${process.pid}`,
       takeover: parsed.takeover,
       ttlMs: resolved.leaseTtlMs,
       heartbeatMs: resolved.leaseHeartbeatMs,
     })
     try {
-      const result = await executeRun(ctx, resolved, loaded, workspaceRoot, parsed, runId, {
+      const result = await executeRun(ctx, resolved, loaded, workspaceRoot, parsed, resolvedRunId, {
         signal: exec.signal,
         resume: parsed.resumeRunId !== undefined,
         parent: resolveParentScope(ctx, exec),
-        monitor: exec.agent ? createMonitor(exec.agent.session, runId) : null,
+        monitor: exec.agent ? createMonitor(exec.agent.session, resolvedRunId) : null,
+        approval,
       })
       return truncate(JSON.stringify(result, null, 2), resolved.maxResultChars)
     } finally {
@@ -256,10 +343,21 @@ async function runWorkflow(ctx: Context, resolved: ResolvedConfig, args: Workflo
   } catch (error) {
     return truncate(JSON.stringify({
       stopReason: 'error',
-      runId: parsed.resumeRunId ?? null,
+      runId: runId ?? parsed.resumeRunId ?? null,
       error: { node: 'run_workflow', message: messageOf(error), checkpointPath: '' },
     }, null, 2), resolved.maxResultChars)
   }
+}
+
+function shouldUseBackground(
+  mode: 'auto' | 'foreground' | 'background',
+  budget: number,
+  thresholdMs: number,
+  jobsAvailable: boolean,
+): boolean {
+  if (mode === 'background') return true
+  if (mode === 'foreground') return false
+  return jobsAvailable && budget > 0 && budget >= thresholdMs
 }
 
 /** Register the run as an owned `ctx.jobs` job and return immediately. */
@@ -270,13 +368,15 @@ async function startBackground(
   workspaceRoot: string,
   parsed: ParsedArgs,
   exec: ToolRunContext,
+  runId: string,
+  capabilities: CapabilityManifest,
+  approval: TaskApprovalInfo,
 ): Promise<RunWorkflowStarted> {
   const jobs = backgroundJobs(ctx)
   if (jobs === undefined) {
     throw new Error('run_workflow: background jobs unavailable — load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs in this composition')
   }
   const flowId = loaded.spec.name
-  const runId = parsed.resumeRunId ?? newRunId()
   const budget = loaded.spec.defaults?.runTimeoutMs ?? resolved.runTimeoutMs
   if (!(budget > 0)) {
     throw new Error(
@@ -318,6 +418,7 @@ async function startBackground(
                   monitor,
                   onPhase: title => job.updateProgress(title),
                   onLog: line => job.append(line, { channel: 'log' }),
+                  approval,
                 }),
                 parsed.autoResume,
                 (attempt) => job.append(`paused; auto-resume ${attempt}/${parsed.autoResume}`, { channel: 'log' }),
@@ -350,6 +451,8 @@ async function startBackground(
     runId,
     jobId,
     message: `run ${runId} started in the background as job ${jobId}; check it with job_output, stop it with job_kill`,
+    capabilities,
+    approval,
   }
 }
 
@@ -393,6 +496,8 @@ async function executeRun(
       updatedAt: nowIso(),
       checkpointPath,
       transcriptManifest,
+      capabilities: buildCapabilityManifest(loaded.spec, loaded.agents, loaded.subflows),
+      ...(control.approval === undefined ? {} : { approval: control.approval }),
       ...(control.parentRunId !== undefined ? { parentRunId: control.parentRunId } : {}),
       ...(control.parentFlow !== undefined ? { parentFlow: control.parentFlow } : {}),
       ...(control.invocationKey !== undefined ? { invocationKey: control.invocationKey } : {}),
@@ -615,9 +720,10 @@ async function executeRun(
           try {
             const childParsed: ParsedArgs = {
               resumeStrict: parsed.resumeStrict,
-              background: false,
+              backgroundMode: 'foreground',
               autoResume: 0,
               takeover: parsed.takeover,
+              inspect: false,
             }
             const childResult = await executeRun(ctx, resolved, child, workspaceRoot, childParsed, childRunId, {
               signal: control.signal,
@@ -635,6 +741,7 @@ async function executeRun(
               sharedBudget: true,
               subflowDepth: depth + 1,
               projectLocks,
+              approval: control.approval,
             })
             if (entry.current !== undefined) {
               entry.current.status = childResult.stopReason
@@ -903,6 +1010,8 @@ async function executeRun(
         ...(finishedAt !== undefined ? { finishedAt } : {}),
         transcriptManifest,
         ...(outputs.length > 0 ? { outputs } : {}),
+        capabilities: buildCapabilityManifest(loaded.spec, loaded.agents, loaded.subflows),
+        ...(control.approval === undefined ? {} : { approval: control.approval }),
         ...(snapshot === undefined ? {} : {
           artifacts: snapshot.artifacts,
           ...(snapshot.truncated ? { artifactsTruncated: true } : {}),
@@ -920,6 +1029,8 @@ async function executeRun(
           ...(runMeta.parentRunId !== undefined ? { parentRunId: runMeta.parentRunId } : {}),
           ...summarizeResult(stopReason === 'completed' ? payload.result : undefined),
           ...(outputs.length > 0 ? { outputs } : {}),
+          capabilities: buildCapabilityManifest(loaded.spec, loaded.agents, loaded.subflows),
+          ...(control.approval === undefined ? {} : { approval: control.approval }),
           ...(snapshot === undefined ? {} : {
             artifacts: snapshot.artifacts,
             ...(snapshot.truncated ? { artifactsTruncated: true } : {}),
@@ -965,6 +1076,8 @@ async function executeRun(
           stopReason: 'error',
           finishedAt,
           usage: runUsage,
+          ...(runMeta.capabilities === undefined ? {} : { capabilities: runMeta.capabilities }),
+          ...(runMeta.approval === undefined ? {} : { approval: runMeta.approval }),
           ...(runMeta.parentRunId !== undefined ? { parentRunId: runMeta.parentRunId } : {}),
           error: { node: 'run_workflow', message, checkpointPath },
         })

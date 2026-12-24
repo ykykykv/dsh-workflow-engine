@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.32
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.32
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.33
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.33
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.32.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.33.tgz
 ```
 
 Verify the row is composed:
@@ -80,9 +80,10 @@ Parameters:
 | `resumeRunId` | string | Resume a paused/interrupted run by id. |
 | `resumeStrict` | boolean | Resume even when the spec changed (default `false`). |
 | `outputDir` | string | Directory the flow's declared `outputs` are copied to (absolute, or relative to the session workspace). Default: `<workspace>/<flowId>/output`. |
-| `background` | boolean | Register the run as an owned `ctx.jobs` job and return `{ stopReason: 'started', jobId, runId }` immediately instead of holding the turn. Requires a positive run budget (`flow` `defaults.runTimeoutMs` or the plugin `runTimeoutMs`). |
+| `background` | boolean \| `'auto'` \| `'foreground'` \| `'background'` | Omitted/`'auto'`: register as a managed `ctx.jobs` job when the run budget is at least `autoBackgroundThresholdMs` (default 5 min). `false`/`'foreground'` holds the current turn; `true`/`'background'` forces a job. A job requires a positive run budget (`flow` `defaults.runTimeoutMs` or plugin `runTimeoutMs`). |
 | `autoResume` | integer | Background only: automatically resume a paused run up to this many times (`0`–`3`, default `0`). Each resume spends a fresh budget window, so it also bounds token spend. |
 | `takeover` | boolean | Take over an expired run lease left by a crashed process (default `false`). Fails while the lease is live. |
+| `inspect` | boolean | Return the derived capability manifest for the flow without asking approval or starting a run. |
 
 Result shape (foreground):
 
@@ -94,12 +95,12 @@ Result shape (foreground):
 
 ### Background runs
 
-`background: true` hands the run to the job registry (`ctx.jobs`, provided by `dsh-jobs-local` + `dsh-tool-jobs`): the call returns `{ "stopReason": "started", "jobId": "workflow-engine-…", "runId": "…", "message": "…" }` and the run keeps going after the turn ends. Check it with `job_output`, stop it with `job_kill`; a completed run carries the same JSON as a foreground call (`stopReason`, `result`, `outputs`) in the job result. Phase changes become the job's progress line and the `tool-workflow/*` log lines land in the job output ring.
+Long-budget flows (`runTimeoutMs >= autoBackgroundThresholdMs`, default 5 minutes) automatically use the managed job registry (`ctx.jobs`, provided by `dsh-jobs-local` + `dsh-tool-jobs`) when `background` is omitted or `'auto'`. The call returns `{ "stopReason": "started", "jobId": "workflow-engine-…", "runId": "…", "capabilities": …, "approval": … }` and the run keeps going after the turn ends. Check it with `job_output`, stop it with `job_kill`; a completed run carries the same JSON as a foreground call (`stopReason`, `result`, `outputs`) in the job result. Phase changes become the job's progress line and the `tool-workflow/*` log lines land in the job output ring.
 
 - **Budget is mandatory**: a background run without a positive `runTimeoutMs` is rejected — an unbounded run nobody watches would burn tokens.
 - **`paused` settles the job as `failed`** with a `paused: … (runId=…)` detail, because the job vocabulary has no `paused`. Pass `autoResume: N` (≤ 3) to let the job resume itself up to N times before settling.
 - **One writer per run**: each run holds `runs/<runId>/lease.json` (heartbeat/TTL configurable, defaults 5s/30s). A concurrent manual resume is rejected while a background job owns the run, and a lease left by a crashed process needs `takeover: true`.
-- Foreground calls are unchanged: without `background`, the turn still waits for the run.
+- Use `background: false` when you explicitly need a synchronous foreground call.
 
 ### Plugin configuration
 
@@ -114,6 +115,7 @@ Result shape (foreground):
 | `defaultExample` | `guess-number` | flow used when `flow` is omitted |
 | `leaseTtlMs` | `30000` | run-lease lifetime |
 | `leaseHeartbeatMs` | `5000` | run-lease heartbeat interval; must be smaller than `leaseTtlMs` |
+| `autoBackgroundThresholdMs` | `300000` | run budgets at or above this value auto-select a managed background job when `background` is omitted/`'auto'`; `0` makes every positive-budget run auto-background |
 
 For cross-process tests, `DSH_WORKFLOW_LEASE_TTL_MS` and
 `DSH_WORKFLOW_LEASE_HEARTBEAT_MS` override the two lease values (environment >
@@ -124,7 +126,7 @@ plugin config > defaults). They apply to parent and child runs.
 A flow is a directory with two JS data modules plus optional bundle files:
 
 - `agents.js` — `export const agents = { <id>: { id, persona | personaRef, model: { provider, model }, memory: 'session'|'none', tools?, skills?, allowTools?, denyTools?, workspaceWriteRoots?, sandbox?, promptSections?, presetId? } }`
-- `flow.spec.js` — `export default { name, state, defaults?, returns?, onError?, outputs?, sharedWorkspace?, entry, nodes }`
+- `flow.spec.js` — `export default { name, state, defaults?, returns?, capabilities?, onError?, outputs?, sharedWorkspace?, entry, nodes }`
 - `personas/<name>.md` — shared persona text for `personaRef: '<name>'` (tried as `.md`, `.markdown`, `.txt`).
 - `code/<name>.mjs` — bodies for `code` nodes (`{ module: './code/<name>.mjs' }`).
 
@@ -290,6 +292,53 @@ research: {
 The math-modeling team examples give every role its own output paths and
 tool list. The code agent writes `solution/` while the verifier writes only
 `04-code.md`; reviewers write only `paper/review-*.md`.
+
+### Capabilities, task approval and host execution
+
+The engine derives a capability manifest from the flow and its agents, recursively
+including statically reachable subflows: agents and models, host vs sandboxed
+`command` nodes, `code` nodes, tool/plugin/skill usage, shared write roots, outputs
+and limits. It is stored in `run.json`/summaries and shown in the task approval
+prompt. To inspect it without running:
+
+```text
+run_workflow flow: '<flow>' inspect: true
+```
+
+A flow may declare constraints; the validator rejects actual nodes that exceed
+them. A top-level declaration is also checked against its statically reachable
+subflows. (`inspect` still validates structure/capabilities but skips the input
+state check, so required input fields are not needed just to read the manifest.)
+
+```js
+capabilities: {
+  approval: 'task',          // default; 'none' marks a trusted flow
+  code: false,               // reject any code nodes
+  commands: 'sandboxed',     // none | sandboxed | host
+  models: ['deepseek-official/deepseek-v4-flash'],
+}
+```
+
+Interactive agent calls ask **once per workflow task** through DSH's approval
+service before the run starts. Approval covers the whole task, including
+background auto-resumes; a paused run resumed in the same host and session reuses
+the in-process grant, while a new session or host restart asks again. Programmatic
+host calls without an agent are recorded as `unattended`; use a trusted host
+composition or `capabilities.approval: 'none'` only for flows that do not need
+consent. The approval decision and manifest hash are written to `run.json`.
+
+The plugin also exposes a host-native service:
+
+```js
+const workflows = ctx.get('workflowTasks')
+await workflows.list()
+await workflows.run({ flow: 'math-modeling' }, { agent, signal })
+```
+
+`run()` executes in the current DSH host (no second host process) and returns the
+same JSON payload as the tool, bounded by `maxResultChars`. An interactive service
+call with an `agent` uses the same task-approval path; a call without one is an
+unattended host call.
 
 ### Stage contracts, loop exhaustion and budgets
 
@@ -528,7 +577,7 @@ Run directories created under the session workspace:
 - `run.json` is written at run start and on every pause/resume/terminal transition. It records
   `status`, `attempt`, timestamps, parent/child linkage, the child-run invocation/generation
   mapping, transcript manifest, outputs, `usage` (accumulated agent token usage), `artifacts`
-  (shared-workspace snapshot) and error. Resume/scheduling use it; it stays inside the run
+  (shared-workspace snapshot), `capabilities`, `approval` and error. Resume/scheduling use it; it stays inside the run
   directory.
 - `summary.json` lives in `<flow>/summaries/<runId>.json` so it survives checkpoint/run-directory
   cleanup. It is written for terminal outcomes and contains a small `result` (results over 64 KiB
@@ -568,7 +617,7 @@ protected, and `outputs/`/run directories are outside its scope.
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.32.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.33.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"

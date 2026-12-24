@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { AgentUsage, StopReason } from '../types.ts'
+import type { AgentUsage, CapabilityManifest, StopReason, TaskApprovalInfo } from '../types.ts'
 import { atomicWriteFile } from './checkpoint.ts'
 
 export type RunStatus = 'running' | StopReason
@@ -58,6 +58,8 @@ export interface RunMetadata {
   artifacts?: RunArtifact[]
   artifactsTruncated?: boolean
   usage?: AgentUsage
+  capabilities?: CapabilityManifest
+  approval?: TaskApprovalInfo
   error?: { node: string; message: string; checkpointPath?: string }
   checkpointPath?: string
   subflows?: Record<string, SubflowVisitMeta>
@@ -77,6 +79,8 @@ export interface RunSummary {
   artifacts?: RunArtifact[]
   artifactsTruncated?: boolean
   usage?: AgentUsage
+  capabilities?: CapabilityManifest
+  approval?: TaskApprovalInfo
   error?: { node: string; message: string; checkpointPath?: string }
   children?: Array<{
     parentFlow?: string

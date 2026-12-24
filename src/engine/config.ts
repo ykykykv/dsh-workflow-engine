@@ -9,6 +9,7 @@ export interface ResolvedConfig {
   defaultExample: string
   leaseTtlMs: number
   leaseHeartbeatMs: number
+  autoBackgroundThresholdMs: number
 }
 
 function positiveNumber(value: unknown): number | undefined {
@@ -35,6 +36,12 @@ export function resolveEngineConfig(
   if (!(leaseHeartbeatMs < leaseTtlMs)) {
     throw new Error('workflow-engine: leaseHeartbeatMs must be smaller than leaseTtlMs')
   }
+  if (config.autoBackgroundThresholdMs !== undefined
+    && (typeof config.autoBackgroundThresholdMs !== 'number'
+      || !Number.isFinite(config.autoBackgroundThresholdMs)
+      || config.autoBackgroundThresholdMs < 0)) {
+    throw new Error('workflow-engine: autoBackgroundThresholdMs must be a non-negative number')
+  }
   return {
     defaultTimeoutMs: config.defaultTimeoutMs ?? 120_000,
     maxTimeoutMs: config.maxTimeoutMs ?? 600_000,
@@ -43,5 +50,6 @@ export function resolveEngineConfig(
     defaultExample: config.defaultExample ?? 'guess-number',
     leaseTtlMs,
     leaseHeartbeatMs,
+    autoBackgroundThresholdMs: config.autoBackgroundThresholdMs ?? 300_000,
   }
 }

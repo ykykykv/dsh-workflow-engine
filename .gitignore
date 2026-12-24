@@ -47,6 +47,7 @@ lib/
 /compat-project-lock/
 /compat-token-budget/
 /compat-parallel-shared/
+/compat-auto-background/
 /compat-child-agent/
 /dynamic-plan/
 /dynamic-supervisor/

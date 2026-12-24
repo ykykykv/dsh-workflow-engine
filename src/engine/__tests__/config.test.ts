@@ -12,6 +12,7 @@ describe('resolveEngineConfig', () => {
       defaultExample: 'guess-number',
       leaseTtlMs: 30_000,
       leaseHeartbeatMs: 5_000,
+      autoBackgroundThresholdMs: 300_000,
     })
 
     const configured = resolveEngineConfig({ leaseTtlMs: 12_000, leaseHeartbeatMs: 2_000 }, {})
@@ -35,5 +36,10 @@ describe('resolveEngineConfig', () => {
       { leaseTtlMs: 10_000, leaseHeartbeatMs: 2_000 },
       { DSH_WORKFLOW_LEASE_HEARTBEAT_MS: '10000' },
     )).toThrow(/leaseHeartbeatMs/)
+  })
+
+  it('accepts a zero auto-background threshold and rejects negative values', () => {
+    expect(resolveEngineConfig({ autoBackgroundThresholdMs: 0 }, {}).autoBackgroundThresholdMs).toBe(0)
+    expect(() => resolveEngineConfig({ autoBackgroundThresholdMs: -1 }, {})).toThrow(/autoBackgroundThresholdMs/)
   })
 })

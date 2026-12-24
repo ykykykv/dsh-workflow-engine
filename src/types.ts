@@ -234,8 +234,58 @@ export interface FlowSpec {
   sharedWorkspace?: string
   /** Optional final-state contract (validated after a completed run). */
   returns?: StateShape
+  /** Optional declared capability constraints for this flow. Omitted fields are derived. */
+  capabilities?: CapabilityDeclaration
   entry: string
   nodes: Record<string, FlowNode>
+}
+
+/** Optional author-declared capability constraints. */
+export interface CapabilityDeclaration {
+  /** `task` asks for one approval before the task starts; `none` marks a trusted flow. */
+  approval?: 'task' | 'none'
+  /** Whether this flow may use `code` nodes (JS execution). */
+  code?: boolean
+  /** Which command-node trust levels are allowed. */
+  commands?: 'none' | 'sandboxed' | 'host'
+  /** Restrict agent model routes to this set of `"provider/model"` names. */
+  models?: string[]
+}
+
+export interface CapabilityManifest {
+  version: 1
+  flow: string
+  approval: 'task' | 'none'
+  agents: Array<{
+    flow: string
+    id: string
+    model: string
+    sandbox: SandboxMode | 'default'
+    allowTools?: string[]
+    denyTools?: string[]
+    writeRoots?: string[]
+    toolPlugins: number
+    skills: number
+  }>
+  models: string[]
+  commands: { host: string[]; sandboxed: string[] }
+  codeNodes: number
+  tools: { unrestricted: boolean; names: string[]; plugins: number; skills: number }
+  network: { modelApi: boolean; web: boolean }
+  writes: { sharedWorkspaces: string[]; outputs: string[]; agentRoots: string[] }
+  limits: { runTimeoutMs?: number; maxTokens?: number }
+  declaration?: CapabilityDeclaration
+  subflows?: CapabilityManifest[]
+}
+
+/** Audit record of the task-level approval decision. */
+export interface TaskApprovalInfo {
+  mode: 'task' | 'none'
+  required: boolean
+  allowed: boolean
+  source: 'user' | 'cache' | 'not-required' | 'unattended'
+  manifestHash: string
+  approvedAt?: string
 }
 
 /** The three sandbox modes the platform defines (`sandbox/mode` values). */
@@ -308,6 +358,8 @@ export interface EngineConfig {
   maxResultChars?: number
   leaseTtlMs?: number
   leaseHeartbeatMs?: number
+  /** Run budgets at or above this threshold auto-select a managed background job. */
+  autoBackgroundThresholdMs?: number
 }
 
 /** Execution stack frame (serializable for checkpoint/resume). */
@@ -364,6 +416,17 @@ export interface RunWorkflowStarted {
   runId: string
   jobId: string
   message: string
+  capabilities: CapabilityManifest
+  approval: TaskApprovalInfo
+}
+
+/** Host-facing service exposed as `ctx.workflowTasks`. */
+export interface WorkflowEngineService {
+  list(): Promise<string[]>
+  run(
+    args: Record<string, unknown>,
+    options?: { agent?: unknown; signal?: AbortSignal },
+  ): Promise<string>
 }
 
 /** One external file a flow depends on (code module or persona), by content. */

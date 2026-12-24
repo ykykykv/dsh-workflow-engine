@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import type { AgentConfig, BundleFile, FlowNode, FlowSpec, StateShape } from '../types.ts'
-import { childRefs, validateAgents, validateFlowSpec } from './validate.ts'
+import { childRefs, validateAgents, validateCapabilityAggregate, validateFlowSpec } from './validate.ts'
 import { defaultReaders } from './readers.ts'
 import { importFresh } from './import-fresh.ts'
 import { extractRelativeImports } from './imports.ts'
@@ -52,6 +52,8 @@ export interface LoadedFlow {
   input: Record<string, unknown>
   /** External files this flow references (code modules, persona files), by content. */
   bundle: BundleFile[]
+  /** Statically reachable child flows (recursively), retained for capability/approval inspection. */
+  subflows?: LoadedFlow[]
 }
 
 export interface LoadOptions {
@@ -125,11 +127,18 @@ async function loadFlowInternal(opts: LoadOptions, seenDirs: ReadonlySet<string>
   await collectFlowDependencies(spec, dir, bundle)
   const childSeenDirs = new Set(seenDirs)
   childSeenDirs.add(dir)
-  await collectSubflowBundles(spec, dir, baseDir, bundle, childSeenDirs)
+  const subflows = await collectSubflowBundles(spec, dir, baseDir, bundle, childSeenDirs)
+  if (spec.capabilities !== undefined && subflows.length > 0) {
+    const aggregateErrors: string[] = []
+    validateCapabilityAggregate(spec, resolvedAgents, subflows, aggregateErrors)
+    if (aggregateErrors.length > 0) {
+      throw new Error(`run_workflow: invalid flow spec "${spec.name}":\n${aggregateErrors.join('\n')}`)
+    }
+  }
   const unique = [...new Map(bundle.map(entry => [entry.file, entry])).values()]
   unique.sort((x, y) => (x.file < y.file ? -1 : x.file > y.file ? 1 : 0))
 
-  return { spec, agents: resolvedAgents, dir, name: spec.name, input, bundle: unique }
+  return { spec, agents: resolvedAgents, dir, name: spec.name, input, bundle: unique, subflows }
 }
 
 /** Hash one file's bytes and describe it relative to the flow directory. */
@@ -374,9 +383,10 @@ async function collectSubflowBundles(
   baseDir: string,
   bundle: BundleFile[],
   seenDirs: ReadonlySet<string>,
-): Promise<void> {
+): Promise<LoadedFlow[]> {
   const seen = new Set<FlowNode | string>()
   const childHashes = new Map<string, string>()
+  const children: LoadedFlow[] = []
   const walk = async (ref: string | FlowNode): Promise<void> => {
     if (seen.has(ref)) return
     seen.add(ref)
@@ -392,12 +402,14 @@ async function collectSubflowBundles(
         )
         childHash = hashSpec(child.spec, child.agents, child.bundle)
         childHashes.set(childDir, childHash)
+        children.push(child)
       }
       bundle.push({ file: `subflow:${node.flow}`, sha256: childHash, bytes: 0 })
     }
     for (const child of childRefs(node)) await walk(child)
   }
   await walk(spec.entry)
+  return children
 }
 
 /**
