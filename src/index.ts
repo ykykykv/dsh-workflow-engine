@@ -26,7 +26,7 @@ import type { AgentPresetsLike } from './engine/preset-mount.ts'
 import { resolveEngineConfig, type ResolvedConfig } from './engine/config.ts'
 import { acquireLease, type Lease } from './engine/lease.ts'
 import { backgroundJobs, outcomeOf, runWithAutoResume, truncate, type JobOutcomeLike } from './engine/background.ts'
-import { buildCapabilityManifest, capabilityManifestHash } from './engine/capabilities.ts'
+import { buildCapabilityManifest, capabilityManifestHash, resolveTaskApproval } from './engine/capabilities.ts'
 import { ensureTaskApproval, TaskApprovalCache, type ApprovalServiceLike } from './engine/approval.ts'
 import { CodeFailError, executeCodeNode, type CodeNodeApi } from './engine/code.ts'
 import { getPath } from './engine/path.ts'
@@ -129,8 +129,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       'runId when runTimeoutMs elapses; resume with the same flow and resumeRunId. ' +
       'Long runs are automatically registered as managed background jobs when their run budget reaches ' +
       'autoBackgroundThresholdMs; set background:false to force the current turn, true to force a job, or ' +
-      'background:"auto" to request automatic selection. The task asks for one capability-based approval before it starts; ' +
-      'resuming in the same host/session reuses that grant. ' +
+      'background:"auto" to request automatic selection. Task approval is requested before start only when the ' +
+      'manifest requires engine-level privilege (a host-trusted command or code node), or the flow declares ' +
+      'capabilities.approval:"task"; resuming in the same host/session reuses that grant. ' +
       'When the user describes a task in natural language, map it onto the flow\'s input fields; if unsure of the ' +
       'field names, read the flow\'s flow.spec.js (its description declares the required/optional input contract).',
     parameters: {
@@ -280,6 +281,7 @@ async function runWorkflow(
 
     const capabilities = buildCapabilityManifest(loaded.spec, loaded.agents, loaded.subflows)
     const manifestHash = capabilityManifestHash(capabilities)
+    const approvalMode = resolveTaskApproval(capabilities)
     if (parsed.inspect) {
       return truncate(JSON.stringify({
         stopReason: 'completed',
@@ -287,8 +289,9 @@ async function runWorkflow(
         flowId: loaded.spec.name,
         capabilities,
         approval: {
-          mode: capabilities.approval,
-          required: capabilities.approval === 'task',
+          policy: capabilities.approval,
+          mode: approvalMode,
+          required: approvalMode === 'task',
           manifestHash,
         },
       }, null, 2), resolved.maxResultChars)
@@ -297,7 +300,6 @@ async function runWorkflow(
     const resolvedRunId = parsed.resumeRunId ?? newRunId()
     runId = resolvedRunId
     const approval = await ensureTaskApproval({
-      mode: capabilities.approval,
       manifest: capabilities,
       runId: resolvedRunId,
       agent: exec.agent,

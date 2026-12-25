@@ -240,10 +240,13 @@ export interface FlowSpec {
   nodes: Record<string, FlowNode>
 }
 
+/** Task-approval policy: auto asks only for engine-level privilege; task always; none never. */
+export type ApprovalPolicy = 'auto' | 'task' | 'none'
+
 /** Optional author-declared capability constraints. */
 export interface CapabilityDeclaration {
-  /** `task` asks for one approval before the task starts; `none` marks a trusted flow. */
-  approval?: 'task' | 'none'
+  /** Default `auto`: ask only when the flow contains host commands or code nodes. */
+  approval?: ApprovalPolicy
   /** Whether this flow may use `code` nodes (JS execution). */
   code?: boolean
   /** Which command-node trust levels are allowed. */
@@ -255,7 +258,7 @@ export interface CapabilityDeclaration {
 export interface CapabilityManifest {
   version: 1
   flow: string
-  approval: 'task' | 'none'
+  approval: ApprovalPolicy
   agents: Array<{
     flow: string
     id: string
@@ -280,7 +283,10 @@ export interface CapabilityManifest {
 
 /** Audit record of the task-level approval decision. */
 export interface TaskApprovalInfo {
+  /** Effective decision for this run. */
   mode: 'task' | 'none'
+  /** Declared policy (auto/task/none). */
+  policy: ApprovalPolicy
   required: boolean
   allowed: boolean
   source: 'user' | 'cache' | 'not-required' | 'unattended'

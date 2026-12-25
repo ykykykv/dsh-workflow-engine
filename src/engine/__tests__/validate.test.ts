@@ -23,6 +23,20 @@ describe('validate', () => {
   it('passes a valid spec', () => {
     expect(validateFlowSpec(base, agents, { x: 1, list: [] }, readers).ok).toBe(true)
   })
+  it('accepts auto/task/none approval policies and rejects unknown values', () => {
+    for (const approval of ['auto', 'task', 'none'] as const) {
+      const r = validateFlowSpec({ ...base, capabilities: { approval } }, agents, { x: 1, list: [] }, readers)
+      expect(r.ok).toBe(true)
+    }
+    const bad = validateFlowSpec(
+      { ...base, capabilities: { approval: 'sometimes' as never } },
+      agents,
+      { x: 1, list: [] },
+      readers,
+    )
+    expect(bad.ok).toBe(false)
+    expect(bad.errors.join('; ')).toContain("'auto', 'task', or 'none'")
+  })
   it('rejects unknown agent ids', () => {
     const spec: FlowSpec = { ...base, nodes: { main: { kind: 'agent', agent: 'nope', task: 'hi' } } }
     const r = validateFlowSpec(spec, agents, {}, readers)

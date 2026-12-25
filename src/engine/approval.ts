@@ -6,7 +6,7 @@
  * @module @deepseek-ai/dsh-workflow-engine/approval
  */
 import type { CapabilityManifest, TaskApprovalInfo } from '../types.ts'
-import { capabilityManifestHash, capabilitySummary } from './capabilities.ts'
+import { capabilityManifestHash, capabilitySummary, resolveTaskApproval } from './capabilities.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
@@ -50,7 +50,6 @@ export class TaskApprovalCache {
 }
 
 export interface EnsureTaskApprovalOptions {
-  mode: 'task' | 'none'
   manifest: CapabilityManifest
   runId: string
   agent?: Agent
@@ -62,8 +61,10 @@ export interface EnsureTaskApprovalOptions {
 
 export async function ensureTaskApproval(options: EnsureTaskApprovalOptions): Promise<TaskApprovalInfo> {
   const manifestHash = capabilityManifestHash(options.manifest)
-  const base = { mode: options.mode, manifestHash }
-  if (options.mode === 'none') {
+  const policy = options.manifest.approval
+  const mode = resolveTaskApproval(options.manifest)
+  const base = { mode, policy, manifestHash }
+  if (mode === 'none') {
     return { ...base, required: false, allowed: true, source: 'not-required' }
   }
   if (options.agent === undefined) {

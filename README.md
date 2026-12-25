@@ -15,8 +15,8 @@ Declarative multi-agent workflow engine for DeepSeek Harness. Describe workflows
 From GitHub (web and headless are separate profiles):
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.33
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.33
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.34
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.34
 ```
 
 Git installs fetch **sources**, and the `prepare` script builds them on install. pnpm ≥10 blocks a git dependency's `prepare` script until it is explicitly allowed: the first `add` fails and prints the exact `allowBuilds` key — copy it into the profile's `pnpm-workspace.yaml`, then re-run `add`:
@@ -30,7 +30,7 @@ From a local tarball (no build allowance needed):
 
 ```sh
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.33.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.34.tgz
 ```
 
 Verify the row is composed:
@@ -312,20 +312,26 @@ state check, so required input fields are not needed just to read the manifest.)
 
 ```js
 capabilities: {
-  approval: 'task',          // default; 'none' marks a trusted flow
+  approval: 'auto',          // default; auto asks only for host commands/code
   code: false,               // reject any code nodes
   commands: 'sandboxed',     // none | sandboxed | host
   models: ['deepseek-official/deepseek-v4-flash'],
 }
 ```
 
-Interactive agent calls ask **once per workflow task** through DSH's approval
-service before the run starts. Approval covers the whole task, including
+Approval policy defaults to `auto`. An interactive agent call asks **once per
+workflow task** through DSH's approval service only when the aggregated manifest
+contains engine-level privilege: host-trusted `command` nodes or `code` nodes.
+Agent-only, sandboxed-command, model, web, tool and filesystem-write capabilities
+do not by themselves trigger this task gate. `task` always asks; `none` never
+asks. Static and dynamic flows use the same rule; statically reachable subflows
+participate in the aggregate. Approval covers the whole task, including
 background auto-resumes; a paused run resumed in the same host and session reuses
-the in-process grant, while a new session or host restart asks again. Programmatic
-host calls without an agent are recorded as `unattended`; use a trusted host
-composition or `capabilities.approval: 'none'` only for flows that do not need
-consent. The approval decision and manifest hash are written to `run.json`.
+the in-process grant, while a new session or host restart asks again. Member
+sessions keep `approval/policy: 'never'`; task approval does not grant their tool
+escalation. Programmatic host calls without an agent are recorded as
+`unattended`. The approval decision, declared policy and manifest hash are written
+to `run.json`.
 
 The plugin also exposes a host-native service:
 
@@ -617,7 +623,7 @@ protected, and `outputs/`/run directories are outside its scope.
 ```sh
 npm run check        # typecheck + typecheck:dsh + unit tests + build
 npm pack
-dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.33.tgz
+dsh plugin --profile compat add -w ./deepseek-ai-dsh-workflow-engine-0.0.34.tgz
 dsh --profile compat --dump-config | grep tool-workflow-engine
 # module loads in the profile context:
 node -e "import('@deepseek-ai/dsh-workflow-engine').then(m => console.log(m.name, m.inject))"

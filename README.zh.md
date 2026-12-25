@@ -13,11 +13,11 @@ DeepSeek Harness 的声明式多 agent 工作流引擎。用**数据**（flow sp
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.33
-dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.33
+dsh plugin --profile web add github:ykykykv/dsh-workflow-engine#v0.0.34
+dsh plugin --profile headless add github:ykykykv/dsh-workflow-engine#v0.0.34
 # 本地 tarball：
 npm pack
-dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.33.tgz
+dsh plugin --profile web add ./deepseek-ai-dsh-workflow-engine-0.0.34.tgz
 ```
 
 GitHub 安装会拉取**源码**并靠 `prepare` 构建；pnpm ≥10 默认拦截，第一次 `add` 会失败并打印 `allowBuilds` key——把它加进该 profile 的 `pnpm-workspace.yaml` 后重跑 `add` 即可。
@@ -302,14 +302,14 @@ flow 可以声明约束，实际节点超出约束时校验失败；顶层声明
 
 ```js
 capabilities: {
-  approval: 'task',          // 默认；'none' 表示信任该 flow
+  approval: 'auto',          // 默认；仅 host command/code 触发审批
   code: false,               // 禁止任何 code 节点
   commands: 'sandboxed',     // none | sandboxed | host
   models: ['deepseek-official/deepseek-v4-flash'],
 }
 ```
 
-交互式 agent 调用会在 run 开始前通过 DSH approval 服务**每个任务审批一次**。审批覆盖整个任务，包括后台自动 resume；同一 host、同一 session 内暂停后手动 resume 复用进程内 grant，新 session 或 host 重启会重新询问。无 agent 的程序化 host 调用记录为 `unattended`；只有无需人工同意的可信 flow 才应使用 `capabilities.approval: 'none'`。审批记录和清单 hash 写入 `run.json`。
+审批策略默认 `auto`：只有聚合后的清单包含引擎级特权（host `command` 节点或 `code` 节点）时，交互式 agent 调用才会在 run 开始前通过 DSH approval 服务**每个任务审批一次**。纯 agent、sandbox command、模型、web、工具和文件写入能力本身不会触发这个任务级 gate。`task` 总是询问；`none` 从不询问。静态和动态 flow 使用同一规则，静态可达 subflow 参与聚合。审批覆盖整个任务，包括后台自动 resume；同一 host、同一 session 内暂停后手动 resume 复用进程内 grant，新 session 或 host 重启会重新询问。成员会话保持 `approval/policy: 'never'`，任务审批不会授予其工具升级权限。无 agent 的程序化 host 调用记录为 `unattended`。审批记录、声明策略和清单 hash 写入 `run.json`。
 
 插件还提供 host 内原生服务：
 

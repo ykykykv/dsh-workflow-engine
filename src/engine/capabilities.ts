@@ -104,7 +104,7 @@ export function buildCapabilityManifest(
   const own: CapabilityManifest = {
     version: 1,
     flow: spec.name,
-    approval: spec.capabilities?.approval ?? 'task',
+    approval: spec.capabilities?.approval ?? 'auto',
     agents: agentList,
     models,
     commands: {
@@ -162,6 +162,20 @@ export function buildCapabilityManifest(
     },
     subflows: children,
   }
+}
+
+/**
+ * Resolve the effective approval decision from a manifest (including
+ * aggregated subflows). Only engine-owned privilege triggers automatic
+ * approval: host-trusted commands and code nodes. Sandboxed commands, model
+ * calls, agent tools and filesystem writes are governed elsewhere.
+ */
+export function resolveTaskApproval(
+  manifest: Pick<CapabilityManifest, 'approval' | 'commands' | 'codeNodes'>,
+): 'task' | 'none' {
+  if (manifest.approval === 'task') return 'task'
+  if (manifest.approval === 'none') return 'none'
+  return manifest.commands.host.length > 0 || manifest.codeNodes > 0 ? 'task' : 'none'
 }
 
 export function capabilityManifestHash(manifest: CapabilityManifest): string {

@@ -38,7 +38,6 @@ describe('task-level approval', () => {
   it('does not ask for a trusted flow', async () => {
     const cache = new TaskApprovalCache()
     const result = await ensureTaskApproval({
-      mode: 'none',
       manifest: { ...baseManifest, approval: 'none' },
       runId: 'r1',
       signal: new AbortController().signal,
@@ -46,12 +45,13 @@ describe('task-level approval', () => {
     })
     expect(result.allowed).toBe(true)
     expect(result.source).toBe('not-required')
+    expect(result.mode).toBe('none')
+    expect(result.policy).toBe('none')
   })
 
   it('allows an unattended host call without an interactive agent', async () => {
     const cache = new TaskApprovalCache()
     const result = await ensureTaskApproval({
-      mode: 'task',
       manifest: baseManifest,
       runId: 'r1',
       signal: new AbortController().signal,
@@ -59,13 +59,53 @@ describe('task-level approval', () => {
     })
     expect(result.allowed).toBe(true)
     expect(result.source).toBe('unattended')
+    expect(result.mode).toBe('task')
+  })
+
+  it('auto-skips approval for an agent-only flow', async () => {
+    const cache = new TaskApprovalCache()
+    const stub = service('rejected')
+    const result = await ensureTaskApproval({
+      manifest: { ...baseManifest, approval: 'auto' },
+      runId: 'r1',
+      agent,
+      approval: stub.api,
+      signal: new AbortController().signal,
+      cache,
+    })
+    expect(result.allowed).toBe(true)
+    expect(result.source).toBe('not-required')
+    expect(result.mode).toBe('none')
+    expect(result.policy).toBe('auto')
+    expect(stub.calls).toHaveLength(0)
+  })
+
+  it('auto-asks for an interactive flow with a host command', async () => {
+    const cache = new TaskApprovalCache()
+    const stub = service('allowed-once')
+    const result = await ensureTaskApproval({
+      manifest: {
+        ...baseManifest,
+        approval: 'auto',
+        commands: { host: ['pwsh'], sandboxed: [] },
+      },
+      runId: 'r1',
+      agent,
+      approval: stub.api,
+      signal: new AbortController().signal,
+      cache,
+    })
+    expect(result.allowed).toBe(true)
+    expect(result.source).toBe('user')
+    expect(result.mode).toBe('task')
+    expect(result.policy).toBe('auto')
+    expect(stub.calls).toHaveLength(1)
   })
 
   it('asks once and reuses the grant for a paused task resume', async () => {
     const cache = new TaskApprovalCache()
     const stub = service('allowed-once')
     const first = await ensureTaskApproval({
-      mode: 'task',
       manifest: baseManifest,
       runId: 'r1',
       agent,
@@ -76,7 +116,6 @@ describe('task-level approval', () => {
     expect(first.source).toBe('user')
     expect(stub.calls).toHaveLength(1)
     const resumed = await ensureTaskApproval({
-      mode: 'task',
       manifest: baseManifest,
       runId: 'r1',
       agent,
@@ -92,11 +131,10 @@ describe('task-level approval', () => {
     const cache = new TaskApprovalCache()
     const allowed = service('allowed-once')
     await ensureTaskApproval({
-      mode: 'task', manifest: baseManifest, runId: 'r1', agent,
+      manifest: baseManifest, runId: 'r1', agent,
       approval: allowed.api, signal: new AbortController().signal, cache,
     })
     await expect(ensureTaskApproval({
-      mode: 'task',
       manifest: { ...baseManifest, codeNodes: 1 },
       runId: 'r1',
       agent,
@@ -107,9 +145,8 @@ describe('task-level approval', () => {
     expect(allowed.calls).toHaveLength(1)
   })
 
-  it('fails closed when an interactive call has no approval service', async () => {
+  it('fails closed when an interactive task needs approval but no service exists', async () => {
     await expect(ensureTaskApproval({
-      mode: 'task',
       manifest: baseManifest,
       runId: 'r1',
       agent,

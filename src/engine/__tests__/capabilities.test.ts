@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCapabilityManifest, capabilityManifestHash, capabilitySummary } from '../capabilities.ts'
+import { buildCapabilityManifest, capabilityManifestHash, capabilitySummary, resolveTaskApproval } from '../capabilities.ts'
 import type { AgentConfig, FlowSpec } from '../../types.ts'
 
 const agents: Record<string, AgentConfig> = {
@@ -98,5 +98,44 @@ describe('capability manifest', () => {
     expect(manifest.codeNodes).toBe(2)
     expect(manifest.commands.sandboxed).toContain('python')
     expect(manifest.models).toEqual(['deepseek-official/deepseek-v4-flash'])
+  })
+
+  it('defaults approval to auto and resolves engine-level privilege', () => {
+    const plain: FlowSpec = {
+      name: 'plain',
+      state: {},
+      entry: 'main',
+      nodes: {
+        main: { kind: 'agent', agent: 'researcher', task: 'x' },
+      },
+    }
+    const plainManifest = buildCapabilityManifest(plain, agents)
+    expect(plainManifest.approval).toBe('auto')
+    expect(resolveTaskApproval(plainManifest)).toBe('none')
+
+    expect(resolveTaskApproval({
+      ...plainManifest,
+      commands: { host: ['pwsh'], sandboxed: [] },
+    })).toBe('task')
+    expect(resolveTaskApproval({
+      ...plainManifest,
+      commands: { host: [], sandboxed: ['python'] },
+    })).toBe('none')
+    expect(resolveTaskApproval({ ...plainManifest, codeNodes: 1 })).toBe('task')
+    expect(resolveTaskApproval({ ...plainManifest, approval: 'task' })).toBe('task')
+    expect(resolveTaskApproval({
+      ...plainManifest,
+      approval: 'none',
+      commands: { host: ['pwsh'], sandboxed: [] },
+    })).toBe('none')
+
+    const child: FlowSpec = {
+      ...plain,
+      name: 'child-code',
+      nodes: { main: { kind: 'code', run: 'return {}' } },
+    }
+    const aggregated = buildCapabilityManifest(plain, agents, [{ spec: child, agents }])
+    expect(aggregated.approval).toBe('auto')
+    expect(resolveTaskApproval(aggregated)).toBe('task')
   })
 })

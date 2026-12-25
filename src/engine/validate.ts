@@ -229,8 +229,8 @@ export function validateFlowSpec(
       for (const key of Object.keys(c)) {
         if (!known.has(key)) errors.push(`spec.capabilities: unknown field "${key}"`)
       }
-      if (c.approval !== undefined && c.approval !== 'task' && c.approval !== 'none') {
-        errors.push("spec.capabilities.approval must be 'task' or 'none'")
+      if (c.approval !== undefined && c.approval !== 'auto' && c.approval !== 'task' && c.approval !== 'none') {
+        errors.push("spec.capabilities.approval must be 'auto', 'task', or 'none'")
       }
       if (c.code !== undefined && typeof c.code !== 'boolean') {
         errors.push('spec.capabilities.code must be a boolean')

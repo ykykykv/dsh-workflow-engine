@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.34 — 2026-12-25
+
+### Changed
+
+- Task approval now defaults to `auto`: an interactive agent call asks before
+  start only when the aggregated capability manifest contains engine-level
+  privilege — host-trusted `command` nodes or `code` nodes. Agent-only flows,
+  sandboxed commands, model calls, web tools and filesystem writes do not by
+  themselves trigger the task gate. Static and dynamic flows use the same rule,
+  and statically reachable subflows participate in the aggregate.
+- `capabilities.approval` accepts `auto` (default), `task` (always ask) and
+  `none` (never ask). `task` and `none` remain explicit overrides.
+- `TaskApprovalInfo` records both the declared `policy` and the effective `mode`;
+  `inspect` returns `policy`, effective `mode` and `required` so callers can see
+  whether approval would be requested.
+
+### Verification
+
+- 27 unit-test files / 220 tests.
+- Unit tests cover auto-skip for agent-only flows, auto-ask for host commands,
+  explicit `task`/`none`, approval caching and approval rejection.
+- 34/34 compatibility probes on dsh 0.2.1-rc.2 and 0.3.0-rc.1; they inspect the
+  default `auto` decision and confirm a
+  host-command flow still resolves to the effective `task` mode.
+
 ## 0.0.33 — 2026-12-24
 
 ### Added
